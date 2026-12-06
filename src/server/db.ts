@@ -31,31 +31,80 @@ const isServerlessRuntime = isVercelRuntime || isCloudflareRuntime;
 
 export const isRemoteTurso = Boolean(tursoUrl) && !tursoUrl.startsWith('file:');
 
-let dbUrl = tursoUrl;
-if (!dbUrl && !isServerlessRuntime) {
-  const dataDir = path.resolve(process.cwd(), 'data');
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+const VALID_DB_URL_PROTOCOL_RE = /^(libsql:\/\/|https?:\/\/|file:)/i;
+
+function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
+  let resolvedUrl = tursoUrl;
+
+  if (!resolvedUrl) {
+    if (isServerlessRuntime) {
+      throw new Error(
+        'Database URL is missing for Cloudflare/serverless hosting. Set TURSO_DATABASE_URL (e.g. libsql://<db>-<org>.turso.io) and TURSO_AUTH_TOKEN in your environment variables/secrets and redeploy.'
+      );
+    }
+    const dataDir = path.resolve(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    resolvedUrl = `file:${path.join(dataDir, 'edumanage.db')}`;
   }
-  dbUrl = `file:${path.join(dataDir, 'edumanage.db')}`;
+
+  if (resolvedUrl.startsWith('eyJ')) {
+    throw new Error(
+      'Invalid TURSO_DATABASE_URL: received a JWT auth token (starting with "eyJ") instead of a database URL. Set TURSO_DATABASE_URL to your database URL (e.g. libsql://<db>-<org>.turso.io) and put the JWT token in TURSO_AUTH_TOKEN.'
+    );
+  }
+
+  if (!VALID_DB_URL_PROTOCOL_RE.test(resolvedUrl)) {
+    throw new Error(
+      `Invalid TURSO_DATABASE_URL: expected a URL starting with "libsql://", "https://", "http://", or "file:", but received "${resolvedUrl.slice(0, 32)}${resolvedUrl.length > 32 ? '...' : ''}".`
+    );
+  }
+
+  if (isRemoteTurso) {
+    let parsedHost = '';
+    try {
+      parsedHost = new URL(resolvedUrl.replace(/^libsql:\/\//i, 'https://')).hostname.toLowerCase();
+    } catch {
+      throw new Error(
+        'Invalid TURSO_DATABASE_URL format. Expected libsql://<db>-<org>.turso.io (run "turso db show <db> --url").'
+      );
+    }
+    if (
+      !parsedHost ||
+      parsedHost === 'turso.tech' ||
+      parsedHost === 'app.turso.tech' ||
+      parsedHost === 'api.turso.tech'
+    ) {
+      throw new Error(
+        'Invalid TURSO_DATABASE_URL: use your database URL (libsql://<db>-<org>.turso.io), not app.turso.tech or api.turso.tech.'
+      );
+    }
+  }
+
+  return {
+    url: resolvedUrl,
+    authToken: tursoAuthToken || undefined,
+  };
 }
 
-export const db: Client =
-  isServerlessRuntime && !isRemoteTurso
-    ? (new Proxy(
-        {},
-        {
-          get() {
-            throw new Error(
-              'Database not configured for Cloudflare/serverless hosting: add TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in your environment variables/secrets and redeploy.'
-            );
-          },
-        }
-      ) as Client)
-    : createClient({
-        url: dbUrl,
-        authToken: tursoAuthToken || undefined,
-      });
+let dbInstance: Client | null = null;
+
+export function getDb(): Client {
+  if (!dbInstance) {
+    const config = resolveValidatedDatabaseConfig();
+    dbInstance = createClient(config);
+  }
+  return dbInstance;
+}
+
+export const db: Client = new Proxy({} as Client, {
+  get(_target, prop) {
+    const client = getDb();
+    const value = Reflect.get(client, prop, client);
+    return typeof value === 'function' ? value.bind(client) : value;
+  },
+});
 
 function isTransientTursoGatewayError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
@@ -297,27 +346,7 @@ let initPromise: Promise<void> | null = null;
 export async function initializeDatabase(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    if (isServerlessRuntime && !isRemoteTurso) {
-      throw new Error(
-        'Database not configured for Cloudflare/serverless hosting: add TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in your environment variables/secrets and redeploy.'
-      );
-    }
-
-    if (isRemoteTurso) {
-      let parsedHost = '';
-      try {
-        parsedHost = new URL(tursoUrl.replace(/^libsql:\/\//i, 'https://')).hostname.toLowerCase();
-      } catch {
-        throw new Error(
-          'Invalid TURSO_DATABASE_URL format. Expected libsql://<db>-<org>.turso.io (run "turso db show <db> --url").'
-        );
-      }
-      if (!parsedHost || parsedHost === 'turso.tech' || parsedHost === 'app.turso.tech' || parsedHost === 'api.turso.tech') {
-        throw new Error(
-          'Invalid TURSO_DATABASE_URL: use your database URL (libsql://<db>-<org>.turso.io), not app.turso.tech or api.turso.tech.'
-        );
-      }
-    }
+    getDb();
 
     await withTursoStartupRetry(() => db.execute('PRAGMA foreign_keys = ON'));
     if (!isRemoteTurso) {
