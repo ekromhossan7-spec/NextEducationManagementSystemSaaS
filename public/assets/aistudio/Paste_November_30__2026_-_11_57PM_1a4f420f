@@ -1,0 +1,1575 @@
+# PRD – EduManage SaaS
+## Multi-Tenant School, College & Madrasa Management System
+
+**Version:** 4.0  
+**Project Type:** Multi-Tenant Education Management SaaS  
+**Target Market:** Bangladesh  
+**Target Institutions:** Schools, Colleges, Madrasas and Educational Institutions  
+**Primary Objective:** Manage complete academic, administrative, financial and communication workflows through a single platform.
+
+---
+
+# 1. Project Overview
+
+EduManage SaaS is a multi-tenant Education Management System designed for educational institutions with approximately 300–1,000 or more students.
+
+Each institution will have its own independent management environment, including:
+
+- Institution Administration
+- Student Management
+- Teacher Management
+- Guardian Management
+- Class and Subject Management
+- Academic Session Management
+- Examination Management
+- Result Processing
+- Student Promotion
+- Assignment Management
+- Accounts and Fee Management
+- Online Payment Collection
+- Invoice Generation
+- Activity and Audit Logs
+
+The platform will support multiple educational institutions under one SaaS platform.
+
+Each institution will have its own data, users, academic structure, examination rules, payment settings and administrative permissions.
+
+**Core Principle:** Every institution can configure its own academic and financial workflows without affecting other institutions.
+
+# 2. System Architecture & User Roles
+
+The system will have two administrative levels:
+
+1. SaaS Platform Administration
+2. Individual Institution Administration
+
+## 2.1 SaaS Super Admin
+
+Super Admin controls the entire SaaS platform.
+
+Responsibilities:
+- Create and manage institutions.
+- Approve new institution registrations.
+- Activate or deactivate institutions.
+- Manage SaaS subscription plans.
+- Assign subscription limits.
+- Manage platform users.
+- View total institutions and users.
+- Monitor institution subscription status.
+- View platform-level activity logs.
+- Manage platform configuration.
+
+Super Admin should not automatically have access to every institution's private student or financial information.
+
+## 2.2 Institution User Roles
+
+Each institution can have the following users:
+
+| Role | Responsibilities |
+|---|---|
+| Institution Owner | Institution ownership and overall administration |
+| Administrator | General institution management |
+| Academic Admin | Academic sessions, classes, subjects, exams and results |
+| Accountant | Fees, payments, invoices and financial reports |
+| Teacher | Assigned classes, subjects, examinations and assignments |
+| Student | Personal academic information, results, assignments and payments |
+| Guardian | Linked children's academic and payment information |
+
+Institution Admin can assign permissions to individual users according to their responsibilities.
+
+# 3. Institution Registration & Configuration
+
+An institution can register independently or be created by SaaS Super Admin.
+
+## 3.1 Institution Registration
+
+Registration fields:
+
+- Institution Name
+- Institution Type (School / College / Madrasa)
+- Institution Code
+- Institution Email
+- Mobile Number
+- Address
+- Logo
+- Website (Optional)
+- Owner Name
+- Owner Email
+- Password
+
+After registration:
+1. Create a new organization/tenant.
+2. Generate a unique Institution ID.
+3. Create the Institution Owner account.
+4. Assign a default trial subscription.
+5. Initialize the institution configuration.
+6. Redirect the owner to the Institution Dashboard.
+
+## 3.2 Institution Basic Settings
+
+Institution Admin can configure:
+
+- Institution Name
+- Institution Logo
+- Address
+- Contact Number
+- Email
+- Academic Year
+- Institution Type
+- Time Zone
+- Currency (Default: BDT)
+- Date Format
+- Website Information
+
+## 3.3 Institution Academic Configuration
+
+Each institution can configure its own academic structure.
+
+Examples:
+
+**ABC Madrasa**
+- Class One
+- Class Two
+- Class Three
+- Class Four
+- Class Five
+
+**XYZ School**
+- Class One to Class Ten
+
+Requirements:
+- Create Classes
+- Edit Classes
+- Delete Classes (if no historical records prevent deletion)
+- Set Class Order
+- Set Maximum Student Capacity
+- Assign Class Teacher
+- Configure Sections
+- Assign Subjects to Classes
+
+The system must not assume that every institution has the same classes or subjects.
+
+# 4. Academic Session Management
+
+Academic Session represents the educational year or period.
+
+Example:
+- 2026 Academic Session
+- 2027 Academic Session
+- 2028 Academic Session
+
+Features:
+- Create Academic Session
+- Set Session Start Date
+- Set Session End Date
+- Activate Academic Session
+- Close Academic Session
+- View Previous Sessions
+- Manage Session-wise Student Enrollment
+
+Important Rules:
+
+1. A student has one permanent Student ID.
+2. A student can have multiple academic enrollments across different years.
+3. Each enrollment must reference its academic session, class and section.
+4. Previous academic records must remain unchanged after promotion.
+5. New academic sessions must not overwrite historical enrollment information.
+
+# 5. Student Management
+
+## 5.1 Student Admission
+
+Student registration form:
+
+**Personal Information**
+- Student Name
+- Student ID (System Generated)
+- Date of Birth
+- Gender
+- Blood Group (Optional)
+- Profile Photo
+- Birth Registration Number (Optional)
+
+**Guardian Information**
+- Father's Name
+- Father's Mobile
+- Mother's Name
+- Mother's Mobile
+- Guardian Name
+- Guardian Mobile
+- Guardian Email
+- Relationship with Student
+
+**Academic Information**
+- Admission Number
+- Admission Date
+- Academic Session
+- Class
+- Section
+- Roll Number
+- Previous Institution (Optional)
+
+**Other Information**
+- Present Address
+- Permanent Address
+- Emergency Contact
+
+## 5.2 Student Profile
+
+Every student must have a dedicated profile.
+
+Profile sections:
+
+1. Personal Information
+2. Guardian Information
+3. Academic History
+4. Class and Promotion History
+5. Examination Results
+6. Assignment History
+7. Payment History
+8. Invoice History
+9. Activity History
+
+## 5.3 Student Enrollment
+
+A student can be enrolled in a class for a particular academic session.
+
+Example:
+
+| Academic Year | Class | Roll | Status |
+|---|---|---|---|
+| 2026 | Class One | 15 | Completed |
+| 2027 | Class Two | 12 | Completed |
+| 2028 | Class Three | 08 | Active |
+
+The permanent Student ID remains unchanged.
+
+A new enrollment record must be created for each academic session.
+
+# 6. Teacher Management
+
+Institution Admin can create and manage teachers.
+
+Teacher information:
+- Teacher ID
+- Full Name
+- Profile Photo
+- Email
+- Mobile Number
+- Address
+- Joining Date
+- Designation
+- Assigned Classes
+- Assigned Subjects
+- Account Status
+
+## 6.1 Teacher Assignment
+
+The academic administration department will assign teachers to specific classes and subjects.
+
+Example:
+
+| Class | Subject | Assigned Teacher |
+|---|---|---|
+| Class One | Bangla | Teacher A |
+| Class One | English | Teacher B |
+| Class One | Mathematics | Teacher C |
+| Class One | Islamic Studies | Teacher D |
+
+Requirements:
+- Assign Teacher to Class
+- Assign Teacher to Subject
+- Assign Multiple Subjects to a Teacher
+- Assign Multiple Teachers to Different Classes
+- Change Teacher Assignment
+- View Teacher Workload
+
+Teacher permissions must be limited to their assigned classes and subjects unless additional permissions are granted.
+
+# 7. Subject Management
+
+Every institution can create its own subjects.
+
+Example:
+
+**Class One**
+- Bangla
+- English
+- Mathematics
+- Islamic Studies
+
+**Class Two**
+- Bangla
+- English
+- Mathematics
+- Islamic Studies
+- General Science
+
+Features:
+- Create Subject
+- Edit Subject
+- Delete Subject
+- Assign Subject to Class
+- Set Subject Code
+- Set Full Marks
+- Set Pass Marks
+- Configure Subject Weightage
+- Assign Subject Teacher
+
+Subject configuration must be session-aware so that future academic changes do not alter historical examination records.
+
+# 8. Examination Management
+
+This is one of the core modules.
+
+Every institution will have complete freedom to configure its examination system.
+
+The software must not force institutions to follow a fixed examination structure.
+
+## 8.1 Examination Configuration
+
+Institution Admin or Academic Admin can create examination types.
+
+Examples:
+
+**Madrasa**
+- Monthly Examination
+- Half-Yearly Examination
+- Annual Examination
+
+**School**
+- First Quarter Examination
+- Second Quarter Examination
+- Semi-Final Examination
+- Final Examination
+
+**Other Institution**
+- Model Test
+- Class Test
+- Assignment Assessment
+- Practical Examination
+- Final Examination
+
+Features:
+- Create Examination Type
+- Edit Examination Type
+- Set Examination Name
+- Set Examination Category
+- Set Academic Session
+- Set Class
+- Set Examination Start Date
+- Set Examination End Date
+- Set Result Publication Date
+- Configure Examination Weightage
+- Enable or Disable Examination
+
+Examination categories can include:
+- Monthly
+- Quarterly
+- Half-Yearly
+- Semester
+- Model Test
+- Final
+- Annual
+- Custom
+
+## 8.2 Examination Subject Configuration
+
+An examination can include different subjects for different classes.
+
+Example:
+
+**Class One – Final Examination**
+
+| Subject | Full Marks | Pass Marks |
+|---|---:|---:|
+| Bangla | 100 | 33 |
+| English | 100 | 33 |
+| Mathematics | 100 | 33 |
+| Islamic Studies | 100 | 33 |
+
+The system must support different full marks and pass marks for each subject.
+
+## 8.3 Teacher Examination Workflow
+
+The assigned subject teacher can:
+
+- View Assigned Classes
+- View Assigned Subjects
+- View Examination Schedule
+- Enter Student Marks
+- Edit Marks Before Submission
+- Submit Marks for Review
+- View Submitted Marks
+- View Result Processing Status
+
+Teachers must not be allowed to change marks of subjects or classes that are not assigned to them.
+
+## 8.4 Marks Entry
+
+Marks entry interface:
+
+| Student ID | Roll | Student Name | Obtained Marks |
+|---|---:|---|---:|
+| ST001 | 01 | Student A | 85 |
+| ST002 | 02 | Student B | 72 |
+| ST003 | 03 | Student C | 91 |
+
+Features:
+- Individual Marks Entry
+- Bulk Marks Entry
+- Save as Draft
+- Submit Marks
+- Marks Validation
+- Prevent Marks Greater Than Full Marks
+- Prevent Invalid Negative Marks
+- Track Marks Editing History
+
+## 8.5 Result Processing
+
+The system will calculate:
+
+- Total Obtained Marks
+- Total Full Marks
+- Percentage
+- Grade
+- GPA (where configured)
+- Subject-wise Pass/Fail
+- Overall Pass/Fail
+- Position or Merit Rank (where enabled)
+
+Each institution can configure:
+- Grading System
+- Grade Boundaries
+- GPA Calculation
+- Subject-wise Pass Requirements
+- Overall Passing Rules
+- Optional Subject Rules
+
+The grading system must be configurable instead of hardcoded.
+
+## 8.6 Result Approval Workflow
+
+Result processing:
+
+**Draft → Submitted → Reviewed → Approved → Published**
+
+Workflow:
+
+1. Teacher enters marks.
+2. Teacher submits marks.
+3. Academic Admin reviews marks.
+4. Academic Admin approves results.
+5. Institution Admin or authorized Academic Admin publishes results.
+6. Students and Guardians can view published results.
+
+Important rules:
+- Unpublished results must not be visible to Students or Guardians.
+- Published results cannot be edited directly without authorization.
+- Any correction after publication must create a revision record.
+- Every result revision must be recorded in the Audit Log.
+
+## 8.7 Final Result Calculation
+
+The system must support multiple examinations in one academic session.
+
+Example:
+
+| Examination | Weightage |
+|---|---:|
+| First Quarter | 20% |
+| Half-Yearly | 30% |
+| Annual Final | 50% |
+| Total | 100% |
+
+Final result will be calculated using the institution's configured weightage.
+
+The institution can configure a different calculation formula.
+
+The system must support:
+- Examination-wise Results
+- Subject-wise Comparison
+- Student Performance Comparison
+- Final Weighted Results
+- Class-wise Result Summary
+- Merit List
+- Pass/Fail Statistics
+
+Final result publication must follow the approval workflow.
+
+# 9. Student Promotion & Academic Progression
+
+Student promotion is another core module.
+
+At the end of an academic session, the institution can process student promotions.
+
+## 9.1 Promotion Workflow
+
+1. Final examination is completed.
+2. Teachers submit marks.
+3. Academic Admin reviews results.
+4. Final results are approved.
+5. Final results are published.
+6. Institution Admin opens Promotion Management.
+7. System displays student-wise pass/fail status.
+8. Authorized Admin reviews promotion eligibility.
+9. Admin confirms the promotion batch.
+10. New academic enrollment records are generated.
+
+## 9.2 Promotion Rules
+
+**Passed Student:**
+
+- Current Class: Class One
+- Next Academic Session: 2027
+- New Class: Class Two
+- Status: Promoted
+
+**Failed Student:**
+
+- Current Class: Class One
+- Next Academic Session: 2027
+- New Class: Class One
+- Status: Repeated
+
+Other possible statuses:
+- Promoted
+- Failed
+- Repeated
+- Transferred
+- Withdrawn
+- Graduated
+- Pending Review
+
+The institution can configure promotion eligibility rules.
+
+## 9.3 Promotion History
+
+Every promotion must be saved in the database.
+
+Example:
+
+| Year | Previous Class | New Class | Status |
+|---|---|---|---|
+| 2026 | Class One | Class Two | Promoted |
+| 2027 | Class Two | Class Three | Promoted |
+| 2028 | Class Three | Class Three | Repeated |
+
+Rules:
+- Never delete previous enrollment history.
+- Never change old examination results during promotion.
+- Do not create duplicate enrollment records.
+- Promotion must be processed transactionally.
+- Promotion batches must be reversible through an authorized correction workflow with complete audit history.
+
+# 10. Assignment Management
+
+Teachers can create assignments for their assigned classes and subjects.
+
+## 10.1 Teacher Assignment Creation
+
+Fields:
+- Assignment Title
+- Description
+- Class
+- Subject
+- Academic Session
+- Assignment Date
+- Submission Deadline
+- Total Marks
+- Attachment (Optional)
+
+Teacher can:
+- Create Assignment
+- Edit Assignment
+- Publish Assignment
+- View Student Submissions
+- Evaluate Submissions
+- Give Marks
+- Provide Feedback
+
+## 10.2 Student Assignment Submission
+
+Students can:
+- View Published Assignments
+- Download Assignment Files
+- Submit Assignment
+- Upload Documents or Images
+- View Submission Status
+- View Marks
+- View Teacher Feedback
+
+Assignment statuses:
+- Draft
+- Published
+- Submitted
+- Late Submission
+- Reviewed
+- Returned
+
+Students must only access their own submissions.
+
+# 11. Guardian Management
+
+Guardians can monitor their linked children's academic information.
+
+A guardian account can be linked with one or multiple students.
+
+Guardian Dashboard:
+
+- Child Profile
+- Current Class
+- Current Academic Session
+- Examination Results
+- Assignment Information
+- Payment Information
+- Payment History
+- Outstanding Dues
+- Published Notices
+
+Rules:
+- Guardian can only access linked children's information.
+- Guardian cannot edit examination marks.
+- Guardian cannot edit financial records.
+- Guardian cannot access another student's private information.
+- Guardian permissions must be configurable by Institution Admin.
+
+# 12. Accounts & Fee Management
+
+This module will manage all institution-related student payments.
+
+The system must support different fee structures for different classes and payment purposes.
+
+## 12.1 Fee Configuration
+
+Institution Admin or Accountant can create payment purposes.
+
+Examples:
+- Monthly Tuition Fee
+- Admission Fee
+- Examination Fee
+- Registration Fee
+- Session Charge
+- Library Fee
+- Transport Fee
+- Other Charges
+
+Each fee purpose can have its own configuration.
+
+Fields:
+- Fee Name
+- Fee Code
+- Description
+- Applicable Class
+- Academic Session
+- Amount
+- Payment Frequency
+- Due Date
+- Late Fee (Optional)
+- Mandatory/Optional
+- Status
+
+Payment frequency:
+- One-Time
+- Monthly
+- Quarterly
+- Half-Yearly
+- Yearly
+- Custom
+
+## 12.2 Class-wise Fee Configuration
+
+Example:
+
+| Class | Fee Purpose | Amount |
+|---|---|---:|
+| Class One | Monthly Tuition | ৳500 |
+| Class One | Examination Fee | ৳300 |
+| Class Two | Monthly Tuition | ৳600 |
+| Class Two | Examination Fee | ৳350 |
+
+The amount can be different for each class, academic session and fee purpose.
+
+The institution can also configure student-specific discounts or scholarships.
+
+## 12.3 Monthly Due Generation
+
+The system should generate student-wise payment obligations.
+
+Example:
+
+**Student: ST001 – Class One**
+
+| Month | Amount | Status |
+|---|---:|---|
+| January | ৳500 | Paid |
+| February | ৳500 | Paid |
+| March | ৳500 | Due |
+| April | ৳500 | Due |
+| May | ৳500 | Due |
+
+Features:
+- Generate Monthly Fees
+- Generate Class-wise Fees
+- Generate Student-wise Fees
+- View Due List
+- View Paid List
+- View Partial Payments
+- Apply Discounts
+- Apply Late Fees
+- Record Fee Waivers
+- Manage Outstanding Balances
+
+The system must prevent duplicate fee obligations for the same student, fee purpose and billing period.
+
+## 12.4 Accountant Dashboard
+
+The Accountant Dashboard should include:
+
+- Total Collection Today
+- Total Collection This Month
+- Total Outstanding Dues
+- Total Paid Students
+- Total Due Students
+- Online Payments
+- Cash Payments
+- Failed Payments
+- Recent Transactions
+
+Reports:
+- Class-wise Collection Report
+- Student-wise Payment Report
+- Monthly Collection Report
+- Fee Purpose-wise Report
+- Due Collection Report
+- Payment Method Report
+- Transaction History
+
+## 12.5 Manual Cash Payment
+
+Students or Guardians may pay directly at the institution.
+
+The Accountant can record cash payments.
+
+Workflow:
+
+1. Accountant opens Payment Collection.
+2. Selects Academic Session.
+3. Selects Class.
+4. Searches by Roll Number or Student ID.
+5. Opens Student Profile.
+6. Selects one or more unpaid fee purposes.
+7. System calculates the total amount.
+8. Accountant enters the received amount.
+9. Selects Cash as payment method.
+10. Saves the transaction.
+11. System generates a receipt/invoice.
+
+The Accountant must not be able to silently modify a completed transaction.
+
+## 12.6 Student Online Payment
+
+Student or Guardian can pay fees from their dashboard.
+
+Payment workflow:
+
+**Step 1:** Open Payment Section.
+
+**Step 2:** Select the Academic Session and payment purposes.
+
+Example:
+- January Monthly Tuition Fee – ৳500
+- February Monthly Tuition Fee – ৳500
+- Examination Fee – ৳300
+
+**Step 3:** System automatically calculates the amount.
+
+Total Amount: ৳1,300
+
+**Step 4:** Select Payment Method:
+- bKash
+- Nagad
+- Rocket
+
+**Step 5:** Proceed to Payment.
+
+**Step 6:** Payment Gateway processes the transaction.
+
+**Step 7:** System verifies payment success through the authorized gateway verification mechanism.
+
+**Step 8:** System records the payment.
+
+**Step 9:** Generate Invoice.
+
+**Step 10:** Update Student Payment History and Due List.
+
+Important:
+- Payment must not be marked Paid based only on a browser success message.
+- Verify payment using the gateway's server-side verification or signed webhook.
+- Prevent duplicate payment processing.
+- Failed or pending transactions must not be treated as successful.
+- Support payment reconciliation.
+
+For institutions using manual merchant-number transfers, the system can provide a separate manual payment submission workflow with Transaction ID and Accountant Verification.
+
+Official merchant API integration should be used for automated payment confirmation.
+
+## 12.7 Payment Gateway Configuration
+
+During institution registration or later through Institution Settings, the institution can configure its payment gateway.
+
+Payment configuration:
+- Gateway Name
+- Merchant Account Information
+- Merchant ID
+- API Credentials
+- API Secret
+- Sandbox/Live Mode
+- Gateway Status
+
+Supported providers:
+- bKash
+- Nagad
+- Rocket
+- Future Payment Providers
+
+Security requirements:
+- Credentials must be encrypted or stored in a secure secrets system.
+- Secret keys must never be exposed to the frontend.
+- Each institution must have independent gateway configuration.
+- Gateway credentials must only be accessible to authorized administrators.
+- Payment webhook must identify the correct institution and transaction.
+
+Gateway availability depends on the institution's merchant account and official provider API access.
+
+# 13. Transaction & Invoice Management
+
+Every successful payment must generate a unique system transaction reference.
+
+Example:
+- EDU-TXN-2026-000001
+- EDU-TXN-2026-000002
+
+The system must maintain separate fields for:
+- Internal Transaction ID
+- Gateway Transaction ID
+- Payment Reference
+- Invoice Number
+- Payment Method
+- Transaction Amount
+- Transaction Date
+- Payment Status
+
+## 13.1 Invoice Generation
+
+Every successful payment must generate an invoice.
+
+Invoice information:
+- Institution Name
+- Institution Logo
+- Institution Address
+- Student Name
+- Student ID
+- Class
+- Roll Number
+- Academic Session
+- Fee Purpose
+- Paid Amount
+- Payment Method
+- Internal Transaction ID
+- Gateway Transaction ID (if applicable)
+- Payment Date
+- Invoice Number
+
+Features:
+- View Invoice
+- Download PDF
+- Print Invoice
+- Download from Payment History
+- Verify Invoice using Transaction ID
+
+## 13.2 Student Payment History
+
+Student profile must contain a complete payment history.
+
+| Transaction ID | Purpose | Amount | Method | Status |
+|---|---|---:|---|---|
+| EDU-TXN-001 | January Fee | ৳500 | bKash | Paid |
+| EDU-TXN-002 | Exam Fee | ৳300 | Cash | Paid |
+
+Accountant can click a student profile to view:
+- Total Paid
+- Total Due
+- Transaction History
+- Payment Purpose
+- Gateway Transaction ID
+- Invoice
+- Payment Method
+- Payment Date
+
+Corrections, refunds and cancellations must follow a controlled financial adjustment workflow.
+
+# 14. Dashboard & Reporting
+
+## 14.1 Institution Admin Dashboard
+
+Display:
+- Total Students
+- Total Teachers
+- Total Guardians
+- Total Classes
+- Active Academic Session
+- Total Examinations
+- Published Results
+- Total Fees Collected
+- Total Outstanding Dues
+- Recent Activities
+
+## 14.2 Academic Dashboard
+
+Display:
+- Class-wise Student Count
+- Subject-wise Teacher Assignment
+- Examination Status
+- Pending Marks Submission
+- Result Approval Status
+- Published Results
+- Promotion Summary
+
+## 14.3 Teacher Dashboard
+
+Display:
+- Assigned Classes
+- Assigned Subjects
+- Upcoming Examinations
+- Pending Marks Entry
+- Published Assignments
+- Pending Submissions
+- Recent Activities
+
+## 14.4 Student Dashboard
+
+Display:
+- Personal Information
+- Current Academic Session
+- Current Class
+- Roll Number
+- Published Results
+- Assignments
+- Payment Summary
+- Outstanding Dues
+- Payment History
+- Notices
+
+## 14.5 Guardian Dashboard
+
+Display:
+- Linked Children
+- Academic Information
+- Published Results
+- Assignment Status
+- Payment Summary
+- Outstanding Dues
+- Payment History
+
+## 14.6 Accountant Dashboard
+
+Display:
+- Daily Collection
+- Monthly Collection
+- Total Due
+- Class-wise Collection
+- Student-wise Payment
+- Online/Cash Collection
+- Recent Transactions
+
+# 15. Activity Logs & Sensitive Audit Logs
+
+This is a mandatory module.
+
+Institution Admin must be able to monitor important activities performed by every user.
+
+The system will maintain two categories of logs:
+
+1. General Activity Logs
+2. Sensitive Audit Logs
+
+## 15.1 General Activity Logs
+
+Track activities such as:
+- User Login
+- User Logout
+- Student Created
+- Teacher Created
+- Class Created
+- Subject Created
+- Examination Created
+- Assignment Published
+- Result Published
+- Payment Received
+
+## 15.2 Sensitive Audit Logs
+
+Track every sensitive change with the actor's identity and before/after values.
+
+Example:
+
+**Student Phone Number Updated**
+
+| Field | Information |
+|---|---|
+| Student ID | ST001 |
+| Student Name | Student A |
+| Changed Field | Guardian Phone |
+| Previous Value | 017XXXXXXXX |
+| New Value | 018XXXXXXXX |
+| Modified By | User ID: ADM005 |
+| User Role | Administrator |
+| Date & Time | 2026-11-30 10:30 PM |
+| Action | UPDATE |
+
+## 15.3 Recommended Sensitive Audit Events
+
+The following information must be tracked:
+
+**A. Student Information**
+- Student Name
+- Date of Birth
+- Student Phone Number (if stored)
+- Guardian Name
+- Guardian Phone Number
+- Guardian Email
+- Student Address
+- Admission Information
+- Class and Roll Changes
+- Student Status
+
+**B. Academic Information**
+- Teacher Assignment Changes
+- Subject Changes
+- Examination Configuration Changes
+- Full Marks Changes
+- Pass Marks Changes
+- Student Marks Changes
+- Result Grade Changes
+- Result Publication Changes
+- Student Promotion Changes
+
+**C. Financial Information**
+- Fee Amount Changes
+- Fee Configuration Changes
+- Student Discount Changes
+- Fee Waiver Changes
+- Payment Record Changes
+- Payment Cancellation
+- Refunds
+- Transaction Adjustments
+- Manual Cash Collection
+- Due Status Changes
+
+**D. User & Security Information**
+- User Role Changes
+- Permission Changes
+- Account Activation/Deactivation
+- Password Reset Events (never log passwords)
+- Payment Gateway Configuration Changes
+- Sensitive Data Access, where enabled
+
+## 15.4 Audit Log Data Structure
+
+Each audit event must contain:
+
+- Audit ID
+- Institution ID
+- Actor User ID
+- Actor Name Snapshot
+- Actor Role Snapshot
+- Action Type
+- Module Name
+- Entity Type
+- Entity ID
+- Field Name
+- Previous Value
+- New Value
+- Reason for Change
+- IP Address
+- Device/Browser Information
+- Timestamp
+- Request/Correlation ID
+
+Audit logs must be append-only and must not be editable or deletable by ordinary institution users.
+
+For highly sensitive financial and academic corrections, the system should support an optional second-person approval workflow.
+
+## 15.5 Audit Log Dashboard
+
+Institution Admin can:
+- View All Activities
+- Search by User ID
+- Search by Student ID
+- Filter by Module
+- Filter by Action Type
+- Filter by Date
+- View Before/After Values
+- Export Audit Reports
+
+Example:
+
+Search: Student ID ST001
+
+The system displays all activities performed on that student's information.
+
+# 16. Role-Based Permissions & Sensitive Data Visibility
+
+Not every user should have access to every piece of information.
+
+Institution Admin must be able to configure permissions.
+
+Examples:
+
+| Information | Admin | Teacher | Accountant | Guardian |
+|---|---|---|---|---|
+| Student Name | Yes | Yes | Yes | Linked Child |
+| Guardian Phone | Configurable | Configurable | Configurable | Own Account |
+| Student Address | Yes | Configurable | No | Linked Child |
+| Examination Marks | Yes | Assigned Class | No | Published Only |
+| Payment History | Yes | No | Yes | Linked Child |
+| Fee Configuration | Yes | No | Configurable | No |
+| Audit Logs | Yes | No | Limited | No |
+| Gateway Settings | Authorized Admin | No | No | No |
+
+The permission system must support:
+- View
+- Create
+- Edit
+- Delete
+- Approve
+- Publish
+- Export
+
+Additional field-level permissions should control access to sensitive information such as guardian phone numbers and student addresses.
+
+Sensitive information must not be exposed simply because a user can access the page containing it.
+
+# 17. Notice & Communication Management
+
+Institution Admin can publish notices.
+
+Notice types:
+- General Notice
+- Examination Notice
+- Holiday Notice
+- Payment Notice
+- Result Notice
+- Assignment Notice
+
+Target audience:
+- All Students
+- Specific Classes
+- Teachers
+- Guardians
+- Selected Users
+
+Users can view notices according to their permissions.
+
+# 18. SaaS Subscription Management
+
+SaaS Super Admin will manage subscriptions for each institution.
+
+Subscription plans can contain:
+- Plan Name
+- Monthly Price
+- Yearly Price
+- Maximum Students
+- Maximum Teachers
+- Maximum Administrators
+- Available Modules
+- Subscription Duration
+- Status
+
+Example plans:
+- Free Trial
+- Basic
+- Standard
+- Premium
+
+The system must track:
+- Subscription Start Date
+- Expiry Date
+- Subscription Status
+- Renewal Date
+- User/Student Limits
+
+The institution must receive warnings before subscription expiry.
+
+# 19. Database Architecture & Core Entities
+
+The database must support multi-tenant isolation and preserve historical academic and financial information.
+
+Core database entities:
+
+### SaaS & Authentication
+1. Users
+2. Organizations
+3. OrganizationMemberships
+4. Roles
+5. Permissions
+6. RolePermissions
+7. UserPermissions
+8. SubscriptionPlans
+9. OrganizationSubscriptions
+
+### Academic Management
+10. AcademicSessions
+11. Classes
+12. Sections
+13. Subjects
+14. ClassSubjects
+15. Students
+16. StudentEnrollments
+17. Guardians
+18. StudentGuardians
+19. Teachers
+20. TeacherAssignments
+
+### Examination & Results
+21. ExaminationTypes
+22. Examinations
+23. ExaminationSubjects
+24. GradingSystems
+25. GradeRules
+26. Marks
+27. Results
+28. ResultRevisions
+29. PromotionBatches
+30. PromotionRecords
+
+### Assignment Management
+31. Assignments
+32. AssignmentAttachments
+33. AssignmentSubmissions
+34. AssignmentFeedback
+
+### Financial Management
+35. FeePurposes
+36. FeeStructures
+37. StudentFeeAssignments
+38. StudentInvoices
+39. InvoiceItems
+40. Payments
+41. PaymentTransactions
+42. PaymentGatewayConfigurations
+43. PaymentGatewayLogs
+44. Discounts
+45. Refunds
+46. FinancialAdjustments
+
+### Monitoring & Communication
+47. ActivityLogs
+48. AuditLogs
+49. Notices
+50. UserNotifications
+51. InstitutionSettings
+52. FileAttachments
+
+Important database rules:
+
+- Every institution-owned record must contain Organization ID.
+- Student permanent identity must be separate from academic enrollment.
+- Historical academic data must remain preserved.
+- Payment transactions must not be silently overwritten.
+- Audit logs must preserve before/after changes.
+- Financial records must use proper decimal precision.
+- Foreign keys and unique constraints must protect data integrity.
+- Database indexes must support Student ID, Roll, Class, Session and Transaction ID searches.
+
+# 20. Technology Stack & Deployment
+
+Use the existing EduManage project architecture.
+
+**Frontend**
+- Next.js
+- TypeScript
+- Tailwind CSS
+- shadcn/ui
+
+**Backend**
+- Next.js Server Actions / API Routes
+- Server-side authorization
+- Drizzle ORM
+
+**Database**
+- PostgreSQL
+- Neon PostgreSQL
+
+**File Storage**
+- Cloudflare R2
+
+**Deployment**
+- Cloudflare Workers or Pages-compatible deployment architecture
+- Cloudflare Hyperdrive for database connectivity where applicable
+- Cloudflare R2 for file storage
+
+**Authentication**
+- Secure session-based authentication
+- Role-Based Access Control
+- Organization-Based Access Control
+
+Use server-side permission validation for every sensitive operation. Never rely only on frontend route protection.
+
+# 21. Security & Data Protection
+
+Mandatory security requirements:
+
+1. Strict multi-tenant data isolation.
+2. Secure password hashing.
+3. Server-side authorization.
+4. Session expiration and secure logout.
+5. Field-level permission checks.
+6. Encrypted payment gateway credentials.
+7. Secure payment verification.
+8. Append-only audit records.
+9. Protection against duplicate payment processing.
+10. Protection against unauthorized result modification.
+11. Secure file access.
+12. Regular database backup.
+13. Protection against SQL injection and unauthorized API requests.
+
+# 22. Development Scope & Implementation Phases
+
+Develop the platform in separate phases.
+
+### Phase 1 – SaaS Foundation
+- Super Admin
+- Institution Registration
+- Organization Management
+- User Management
+- Role & Permission Management
+- Authentication
+- Subscription Management
+- Institution Dashboard
+
+### Phase 2 – Academic Management
+- Academic Session
+- Class Management
+- Section Management
+- Student Admission
+- Student Profile
+- Guardian Management
+- Teacher Management
+- Subject Management
+- Teacher Assignment
+
+### Phase 3 – Examination & Results
+- Examination Configuration
+- Subject-wise Examination Setup
+- Teacher Marks Entry
+- Marks Submission
+- Result Processing
+- Result Approval
+- Result Publication
+- Result Reports
+- Student Promotion
+- Promotion History
+
+### Phase 4 – Assignment Management
+- Assignment Creation
+- Assignment Publication
+- Student Submission
+- Teacher Evaluation
+- Feedback
+- Marks
+
+### Phase 5 – Accounts & Payments
+- Fee Configuration
+- Monthly Fee Generation
+- Student Due Management
+- Cash Collection
+- Online Payment
+- bKash Integration
+- Nagad Integration
+- Rocket Integration
+- Invoice Generation
+- Payment History
+- Financial Reports
+
+### Phase 6 – Monitoring & Security
+- General Activity Logs
+- Sensitive Audit Logs
+- Before/After Change Tracking
+- Field-Level Permissions
+- Sensitive Data Access Logs
+- Approval Workflows
+- Audit Reports
+
+### Phase 7 – Final Testing & Deployment
+- Multi-Institution Testing
+- Role-Based Access Testing
+- Data Isolation Testing
+- Academic Workflow Testing
+- Promotion Testing
+- Payment Verification Testing
+- Audit Log Testing
+- Performance Testing
+- Production Deployment
+
+# 23. Final Practical Demonstration Workflow
+
+The complete software must support this real-world demonstration.
+
+**Step 1: SaaS Super Admin**
+
+Login to the platform and create a new institution.
+
+Institution Name: ABC Madrasa
+
+**Step 2: Institution Configuration**
+
+Configure:
+- Institution Type: Madrasa
+- Academic Session: 2026
+- Classes: One to Five
+- Subjects: Four subjects for Class One
+
+**Step 3: User Creation**
+
+Create:
+- Institution Admin
+- Academic Admin
+- Accountant
+- Four Teachers
+- Students
+- Guardians
+
+**Step 4: Academic Setup**
+
+Assign teachers to their respective subjects and classes.
+
+**Step 5: Student Admission**
+
+Admit 100 students into Class One.
+
+Assign unique Student IDs and Roll Numbers.
+
+**Step 6: Examination Setup**
+
+Create:
+- First Quarterly Examination
+- Half-Yearly Examination
+- Final Examination
+
+Configure subject marks, pass marks and result weightage.
+
+**Step 7: Teacher Activities**
+
+Login as a teacher.
+
+Enter marks for the assigned subject and submit the marks for review.
+
+**Step 8: Result Processing**
+
+Login as Academic Admin.
+
+Review marks, calculate results and approve them.
+
+Publish the results.
+
+**Step 9: Student & Guardian Access**
+
+Login as Student and Guardian.
+
+View published results and assignments.
+
+**Step 10: Student Promotion**
+
+Process the final examination results.
+
+Promote passed students to Class Two.
+
+Keep failed students in Class One for the next academic session.
+
+Generate new enrollment records.
+
+**Step 11: Fee Configuration**
+
+Configure:
+- Monthly Tuition Fee: ৳500
+- Examination Fee: ৳300
+- Admission Fee: ৳1,000
+
+**Step 12: Accountant Activities**
+
+Login as Accountant.
+
+Generate monthly dues, search students by Roll Number and collect cash payments.
+
+Generate invoices.
+
+**Step 13: Online Payment**
+
+Login as Student.
+
+Select January and February tuition fees.
+
+Proceed with bKash payment.
+
+Verify the transaction and generate an invoice.
+
+**Step 14: Payment History**
+
+Open the Student Profile.
+
+View all payments, transaction IDs, invoices and outstanding dues.
+
+**Step 15: Audit Log Demonstration**
+
+Login as Institution Admin.
+
+Change a student's guardian phone number.
+
+Open Sensitive Audit Logs.
+
+Verify:
+- Who changed the information
+- Which student was affected
+- Previous phone number
+- New phone number
+- User ID
+- Date and Time
+
+**Step 16: Data Isolation**
+
+Create another institution named XYZ School.
+
+Verify that ABC Madrasa users cannot access XYZ School's data.
+
+---
+
+# 24. Final Acceptance Criteria
+
+The system will be considered functionally complete when:
+
+1. Multiple institutions can independently use the platform.
+2. Each institution can configure its own academic structure.
+3. Student admission and enrollment history work correctly.
+4. Teachers can be assigned to classes and subjects.
+5. Institutions can create custom examination structures.
+6. Teachers can enter and submit marks.
+7. Management can review, approve and publish results.
+8. Final results can be calculated using configurable rules.
+9. Students can be promoted or retained based on results.
+10. Historical academic records remain preserved.
+11. Teachers can create assignments and students can submit them.
+12. Guardians can access only their linked children's information.
+13. Accountants can generate dues and receive cash payments.
+14. Students and Guardians can initiate online payments.
+15. Successful payments generate invoices and payment history.
+16. Every financial transaction has a unique reference.
+17. Management can view financial reports.
+18. Sensitive edits are recorded with before/after values.
+19. Administrators can configure user permissions.
+20. Institutions cannot access each other's private data.
+
+**Final Product Goal:**
+
+EduManage SaaS should operate as a complete digital management environment for Schools, Colleges and Madrasas, allowing each institution to independently manage its students, teachers, academic activities, examinations, results, promotions, financial operations and administrative activities from a single platform.

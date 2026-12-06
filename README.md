@@ -1,11 +1,32 @@
-<div align="center">
+# EduManage SaaS — Next.js & Cloudflare Edition
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Multi-tenant Education Management System SaaS built with **Next.js (App Router)**, **React 19**, **Tailwind CSS v4**, and **libSQL / Turso**.
 
-  <h1>Built with AI Studio</h2>
+## Architecture
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Frontend (`src/app/`, `src/views/`, `src/components/`, `src/context/`)**: Next.js App Router single-entry client application preserving the centralized Sign-In / First-Run Super Admin setup flow and all role-based portals (`SuperAdminDashboard`, `OrgAdminDashboard`, `TeacherDashboard`, `GuardianDashboard`, `StudentDashboard`, `ProfilePage`).
+- **Backend API (`src/app/api/[[...route]]/route.ts`, `src/server/`)**: Native Next.js App Router Route Handler dispatching all `/api/*` endpoints through `NextApiRouter`, including session/Bearer auth, CSRF checks, AES-256-GCM secret encryption, academic management, attendance, examinations & online tests, student fee billing & general ledger, income/expense accounting, bulk CSV import, platform announcements, login-page customization, and UI theming.
+- **Database (`src/server/db.ts`)**: `@libsql/client` supporting remote **Turso** (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`) for Cloudflare Workers / serverless production and local SQLite (`data/edumanage.db`) for local Node.js development.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Local Development
 
-</div>
+```bash
+npm install
+npm run dev
+```
+
+Open `http://localhost:3000`. On first launch without `SUPER_ADMIN_PASSWORD` configured, use the built-in Super Admin setup screen to claim the platform administrator account.
+
+## Deploying to Cloudflare Workers
+
+1. Configure your Turso database (`TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`) and `SESSION_SECRET` as Cloudflare Workers secrets:
+   ```bash
+   npx wrangler secret put TURSO_DATABASE_URL
+   npx wrangler secret put TURSO_AUTH_TOKEN
+   npx wrangler secret put SESSION_SECRET
+   ```
+2. Build and deploy with OpenNext Cloudflare:
+   ```bash
+   npm run cf:deploy
+   ```
+   (`open-next.config.ts` and `wrangler.jsonc` are pre-configured with `nodejs_compat`.)

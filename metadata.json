@@ -1,0 +1,6 @@
+{
+  "name": "EduManage SaaS",
+  "description": "Multi-tenant Education Management System SaaS for educational institutions, administrators, teachers, and students.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
