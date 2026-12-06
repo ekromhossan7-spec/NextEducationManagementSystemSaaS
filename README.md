@@ -25,8 +25,11 @@ Open `http://localhost:3000`. On first launch without `SUPER_ADMIN_PASSWORD` con
    npx wrangler secret put TURSO_AUTH_TOKEN
    npx wrangler secret put SESSION_SECRET
    ```
-2. Build and deploy with OpenNext Cloudflare:
+2. In **Cloudflare Workers Builds** (Git integration), configure:
+   - **Build command**: `npx @opennextjs/cloudflare build`
+   - **Deploy command**: `npx @opennextjs/cloudflare deploy`
+   Or run manually:
    ```bash
    npm run cf:deploy
    ```
-   (`open-next.config.ts` and `wrangler.jsonc` are pre-configured with `nodejs_compat`.)
+   (`open-next.config.ts` and `wrangler.jsonc` are configured with `@opennextjs/cloudflare` and `nodejs_compat`.)
