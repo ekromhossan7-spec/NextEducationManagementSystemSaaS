@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from './httpTypes';
 import { execSql, queryAll, queryOne, type SqlExecutor } from './db';
+import { getRuntimeEnvVar } from './env';
 
 export type RoleName =
   | 'super_admin'
@@ -80,7 +81,12 @@ export function setPersistedEncryptionSeed(seed: string): void {
 }
 
 function getEncryptionKey(): Buffer {
-  const seed = (process.env.SESSION_SECRET || process.env.TURSO_AUTH_TOKEN || persistedFallbackSeed || '').trim();
+  const seed = (
+    getRuntimeEnvVar('SESSION_SECRET') ||
+    getRuntimeEnvVar('TURSO_AUTH_TOKEN') ||
+    persistedFallbackSeed ||
+    ''
+  ).trim();
   if (!seed) return runtimeFallbackKey;
   return crypto.createHash('sha256').update(seed).digest();
 }
@@ -156,9 +162,9 @@ export async function revokeSession(rawToken: string): Promise<void> {
 }
 
 export function getEnvSuperAdminConfig(): { email: string; password: string } | null {
-  const envPassword = (process.env.SUPER_ADMIN_PASSWORD || '').trim();
+  const envPassword = getRuntimeEnvVar('SUPER_ADMIN_PASSWORD').trim();
   if (!envPassword) return null;
-  const envEmail = (process.env.SUPER_ADMIN_EMAIL || 'superadmin@edumanage.local').trim().toLowerCase();
+  const envEmail = (getRuntimeEnvVar('SUPER_ADMIN_EMAIL') || 'superadmin@edumanage.local').trim().toLowerCase();
   return { email: envEmail, password: envPassword };
 }
 

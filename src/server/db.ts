@@ -3,43 +3,52 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
 import { setPersistedEncryptionSeed } from './auth';
-
-const rawTursoUrl = (process.env.TURSO_DATABASE_URL || '')
-  .trim()
-  .replace(/^TURSO_DATABASE_URL\s*=\s*/i, '')
-  .replace(/^["']|["']$/g, '')
-  .trim();
-
-const tursoUrl = rawTursoUrl
-  .replace(/^wss:\/\//i, 'https://')
-  .replace(/^ws:\/\//i, 'http://')
-  .replace(/^(?!https?:\/\/|libsql:\/\/|file:)([a-z0-9-]+\.turso\.io(?:\/.*)?)$/i, 'https://$1');
-
-const tursoAuthToken = (process.env.TURSO_AUTH_TOKEN || '')
-  .trim()
-  .replace(/^TURSO_AUTH_TOKEN\s*=\s*/i, '')
-  .replace(/^["']|["']$/g, '')
-  .replace(/^Bearer\s+/i, '')
-  .replace(/\s+/g, '');
-
-const isCloudflareRuntime =
-  Boolean(process.env.CF_PAGES) ||
-  Boolean(process.env.CLOUDFLARE) ||
-  typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'undefined';
-const isVercelRuntime = Boolean(process.env.VERCEL);
-const isServerlessRuntime = isVercelRuntime || isCloudflareRuntime;
-
-export const isRemoteTurso = Boolean(tursoUrl) && !tursoUrl.startsWith('file:');
+import { getRuntimeEnvVar, isServerlessRuntimeEnv } from './env';
 
 const VALID_DB_URL_PROTOCOL_RE = /^(libsql:\/\/|https?:\/\/|file:)/i;
 
+function normalizeTursoUrl(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(/^TURSO_DATABASE_URL\s*=\s*/i, '')
+    .replace(/^["']|["']$/g, '')
+    .trim();
+
+  return cleaned
+    .replace(/^wss:\/\//i, 'https://')
+    .replace(/^ws:\/\//i, 'http://')
+    .replace(/^(?!https?:\/\/|libsql:\/\/|file:)([a-z0-9-]+\.turso\.io(?:\/.*)?)$/i, 'https://$1');
+}
+
+function normalizeTursoAuthToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^TURSO_AUTH_TOKEN\s*=\s*/i, '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/^Bearer\s+/i, '')
+    .replace(/\s+/g, '');
+}
+
+function isRemoteTursoUrl(url: string): boolean {
+  return Boolean(url) && !url.startsWith('file:');
+}
+
+export function isRemoteTursoRuntime(): boolean {
+  const url = normalizeTursoUrl(getRuntimeEnvVar('TURSO_DATABASE_URL'));
+  return isRemoteTursoUrl(url);
+}
+
 function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
+  const tursoUrl = normalizeTursoUrl(getRuntimeEnvVar('TURSO_DATABASE_URL'));
+  const tursoAuthToken = normalizeTursoAuthToken(getRuntimeEnvVar('TURSO_AUTH_TOKEN'));
+  const serverless = isServerlessRuntimeEnv();
+
   let resolvedUrl = tursoUrl;
 
   if (!resolvedUrl) {
-    if (isServerlessRuntime) {
+    if (serverless) {
       throw new Error(
-        'Database URL is missing for Cloudflare/serverless hosting. Set TURSO_DATABASE_URL (e.g. libsql://<db>-<org>.turso.io) and TURSO_AUTH_TOKEN in your environment variables/secrets and redeploy.'
+        'TURSO_DATABASE_URL is missing for Cloudflare/serverless hosting. Set TURSO_DATABASE_URL (e.g. libsql://<db>-<org>.turso.io) and TURSO_AUTH_TOKEN in your Cloudflare Workers Variables and secrets and redeploy.'
       );
     }
     const dataDir = path.resolve(process.cwd(), 'data');
@@ -61,7 +70,7 @@ function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
     );
   }
 
-  if (isRemoteTurso) {
+  if (isRemoteTursoUrl(resolvedUrl)) {
     let parsedHost = '';
     try {
       parsedHost = new URL(resolvedUrl.replace(/^libsql:\/\//i, 'https://')).hostname.toLowerCase();
@@ -80,6 +89,13 @@ function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
         'Invalid TURSO_DATABASE_URL: use your database URL (libsql://<db>-<org>.turso.io), not app.turso.tech or api.turso.tech.'
       );
     }
+
+    const isLocalHttpDb = parsedHost === 'localhost' || parsedHost === '127.0.0.1';
+    if (!tursoAuthToken && (serverless || !isLocalHttpDb)) {
+      throw new Error(
+        'TURSO_AUTH_TOKEN is missing. Set TURSO_AUTH_TOKEN in your Cloudflare Workers Variables and secrets (or environment variables) and redeploy.'
+      );
+    }
   }
 
   return {
@@ -89,11 +105,14 @@ function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
 }
 
 let dbInstance: Client | null = null;
+let cachedConfigKey = '';
 
 export function getDb(): Client {
-  if (!dbInstance) {
-    const config = resolveValidatedDatabaseConfig();
+  const config = resolveValidatedDatabaseConfig();
+  const nextKey = `${config.url}|${config.authToken ?? ''}`;
+  if (!dbInstance || cachedConfigKey !== nextKey) {
     dbInstance = createClient(config);
+    cachedConfigKey = nextKey;
   }
   return dbInstance;
 }
@@ -118,7 +137,7 @@ async function withTursoStartupRetry<T>(fn: () => Promise<T>, attempts = 3): Pro
       return await fn();
     } catch (err) {
       lastError = err;
-      if (!isRemoteTurso || !isTransientTursoGatewayError(err) || i === attempts - 1) {
+      if (!isRemoteTursoRuntime() || !isTransientTursoGatewayError(err) || i === attempts - 1) {
         throw err;
       }
       await new Promise((resolve) => setTimeout(resolve, 350 * (i + 1)));
@@ -316,7 +335,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
 const SCHEMA_VERSION = 'v13_2026_12_05';
 
 async function loadOrCreatePersistedCipherKey(): Promise<void> {
-  if ((process.env.SESSION_SECRET || process.env.TURSO_AUTH_TOKEN || '').trim()) return;
+  if ((getRuntimeEnvVar('SESSION_SECRET') || getRuntimeEnvVar('TURSO_AUTH_TOKEN') || '').trim()) return;
   try {
     const existing = await queryOne<{ value: string }>(
       "SELECT value FROM system_meta WHERE key = 'credential_cipher_key'"
@@ -347,9 +366,10 @@ export async function initializeDatabase(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     getDb();
+    const remoteTurso = isRemoteTursoRuntime();
 
     await withTursoStartupRetry(() => db.execute('PRAGMA foreign_keys = ON'));
-    if (!isRemoteTurso) {
+    if (!remoteTurso) {
       await db.execute('PRAGMA journal_mode = WAL');
     }
 
@@ -365,7 +385,7 @@ export async function initializeDatabase(): Promise<void> {
         return;
       }
     } catch (err) {
-      if (isRemoteTurso && isTransientTursoGatewayError(err)) {
+      if (remoteTurso && isTransientTursoGatewayError(err)) {
         throw err;
       }
       // system_meta does not exist yet on first initialization
