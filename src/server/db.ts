@@ -3,7 +3,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
 import { setPersistedEncryptionSeed } from './auth';
-import { getRuntimeEnvVar, isServerlessRuntimeEnv } from './env';
+import {
+  getCloudflareContextObject,
+  getRuntimeEnvVar,
+  isServerlessRuntimeEnv,
+  prefetchCloudflareSecrets,
+} from './env';
 
 const VALID_DB_URL_PROTOCOL_RE = /^(libsql:\/\/|https?:\/\/|file:)/i;
 
@@ -104,17 +109,47 @@ function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
   };
 }
 
-let dbInstance: Client | null = null;
-let cachedConfigKey = '';
+const REQUEST_DB_CLIENT_SYMBOL = Symbol.for('__edumanage_request_db_client__');
+
+interface RequestScopedClientEntry {
+  key: string;
+  client: Client;
+}
+
+let localDbInstance: Client | null = null;
+let localCachedConfigKey = '';
 
 export function getDb(): Client {
   const config = resolveValidatedDatabaseConfig();
   const nextKey = `${config.url}|${config.authToken ?? ''}`;
-  if (!dbInstance || cachedConfigKey !== nextKey) {
-    dbInstance = createClient(config);
-    cachedConfigKey = nextKey;
+
+  // In Cloudflare Workers / serverless runtimes, never reuse a module-level client
+  // across requests or cache a cold-start/build-time client; scope to the active request
+  // context when available or create lazily per call.
+  if (isServerlessRuntimeEnv()) {
+    const cfCtx = getCloudflareContextObject();
+    if (cfCtx) {
+      const existing = cfCtx[REQUEST_DB_CLIENT_SYMBOL] as RequestScopedClientEntry | undefined;
+      if (existing && existing.key === nextKey) {
+        return existing.client;
+      }
+      const client = createClient(config);
+      try {
+        cfCtx[REQUEST_DB_CLIENT_SYMBOL] = { key: nextKey, client } satisfies RequestScopedClientEntry;
+      } catch {
+        // If context is frozen/non-extensible, return the fresh client directly
+      }
+      return client;
+    }
+    return createClient(config);
   }
-  return dbInstance;
+
+  // Local Node.js dev (file:data/edumanage.db): reuse local SQLite handle until config changes
+  if (!localDbInstance || localCachedConfigKey !== nextKey) {
+    localDbInstance = createClient(config);
+    localCachedConfigKey = nextKey;
+  }
+  return localDbInstance;
 }
 
 export const db: Client = new Proxy({} as Client, {
@@ -365,6 +400,7 @@ let initPromise: Promise<void> | null = null;
 export async function initializeDatabase(): Promise<void> {
   if (initPromise) return initPromise;
   initPromise = (async () => {
+    await prefetchCloudflareSecrets();
     getDb();
     const remoteTurso = isRemoteTursoRuntime();
 
