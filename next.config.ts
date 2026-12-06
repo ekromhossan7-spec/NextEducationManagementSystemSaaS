@@ -31,7 +31,9 @@ const nextConfig: NextConfig = {
       '*.asia-southeast1.run.app',
       'aistudio.google.com',
       '**.aistudio.google.com',
+      'makersuite.google.com',
       '**.corp.google.com',
+      '**.googleusercontent.com',
       ...extraDevOrigins,
     ])
   ),
