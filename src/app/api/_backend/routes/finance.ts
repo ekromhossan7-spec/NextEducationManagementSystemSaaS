@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
-import type { Express, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiResponse as Response } from '../router';
+import { randomHex, randomInt } from '../webCrypto';
 import { DEFAULT_FIELD_PERMISSIONS, DEFAULT_GRADING_SCALE, execSql, queryAll, queryOne, withTransaction } from '../db';
 import {
   encryptSecret,
@@ -19,13 +19,13 @@ import { upsertLedgerForPaymentTransaction } from '../ledger';
 
 function generateTxnId(): string {
   const year = new Date().getFullYear();
-  const suffix = crypto.randomInt(100000, 999999);
+  const suffix = randomInt(100000, 999999);
   return `EDU-TXN-${year}-${suffix}`;
 }
 
 function generateInvoiceNumber(): string {
   const year = new Date().getFullYear();
-  const suffix = crypto.randomInt(100000, 999999);
+  const suffix = randomInt(100000, 999999);
   return `INV-${year}-${suffix}`;
 }
 
@@ -1157,7 +1157,7 @@ export function registerFinanceRoutes(app: Express): void {
     try {
       const orgId = req.user!.organizationId!;
       const transactionId = Number(req.body?.transactionId);
-      const gatewayTxnId = sanitizeText(req.body?.gatewayTxnId, 80) || `GW-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const gatewayTxnId = sanitizeText(req.body?.gatewayTxnId, 80) || `GW-${randomHex(4).toUpperCase()}`;
 
       if (!transactionId) {
         res.status(400).json({ error: 'Transaction ID is required.' });
@@ -1322,7 +1322,7 @@ export function registerFinanceRoutes(app: Express): void {
         return;
       }
 
-      const bankRef = sanitizeText(req.body?.gatewayTxnId, 80) || txn.gateway_txn_id || `BANK-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const bankRef = sanitizeText(req.body?.gatewayTxnId, 80) || txn.gateway_txn_id || `BANK-${randomHex(4).toUpperCase()}`;
 
       await withTransaction(async (tx) => {
         const upd = await execSql(
@@ -1662,7 +1662,7 @@ export function registerFinanceRoutes(app: Express): void {
       let encryptedCredentials = existing?.encrypted_credentials || '';
       let hasCredentials = existing?.has_credentials || 0;
       if (appKey || appSecret) {
-        encryptedCredentials = encryptSecret(JSON.stringify({ appKey, appSecret }));
+        encryptedCredentials = await encryptSecret(JSON.stringify({ appKey, appSecret }));
         hasCredentials = 1;
       }
 

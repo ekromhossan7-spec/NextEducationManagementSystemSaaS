@@ -1,5 +1,5 @@
 import type { NextRequest } from 'next/server';
-import { dispatchApiRequest } from '@/server/app';
+import { dispatchApiRequest } from '../_backend/app';
 
 export const dynamic = 'force-dynamic';
 

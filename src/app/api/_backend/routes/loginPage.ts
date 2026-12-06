@@ -1,4 +1,5 @@
-import type { Express, Request, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiRequest as Request, ApiResponse as Response } from '../router';
+import { base64ToUtf8 } from '../webCrypto';
 import { execSql, queryOne } from '../db';
 import {
   getClientIp,
@@ -119,7 +120,7 @@ function isSafeSvgContent(dataUri: string): boolean {
   let decoded = '';
   try {
     decoded = meta.includes(';base64')
-      ? Buffer.from(payload, 'base64').toString('utf8')
+      ? base64ToUtf8(payload)
       : decodeURIComponent(payload);
   } catch {
     return false;

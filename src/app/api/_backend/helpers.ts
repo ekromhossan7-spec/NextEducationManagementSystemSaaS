@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { randomInt } from './webCrypto';
 import {
   DEFAULT_FIELD_PERMISSIONS,
   DEFAULT_GRADING_SCALE,
@@ -97,12 +97,12 @@ export async function generateOrgCode(orgName: string): Promise<string> {
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '')
       .slice(0, 6) || 'INST';
-  let candidate = `${base}-${crypto.randomInt(100, 999)}`;
+  let candidate = `${base}-${randomInt(100, 999)}`;
   let attempts = 0;
   while (attempts < 10) {
     const existing = await queryOne('SELECT id FROM organizations WHERE code = ?', [candidate]);
     if (!existing) return candidate;
-    candidate = `${base}-${crypto.randomInt(1000, 9999)}`;
+    candidate = `${base}-${randomInt(1000, 9999)}`;
     attempts++;
   }
   return `${base}-${Date.now().toString().slice(-4)}`;
@@ -237,7 +237,7 @@ export async function generateUniqueNumericOrgCode(executor?: SqlExecutor): Prom
     return String(candidateNum);
   }
   for (let i = 0; i < 50; i++) {
-    const rand = String(crypto.randomInt(1001, 9999));
+    const rand = String(randomInt(1001, 9999));
     if (!used.has(rand)) return rand;
   }
   return String(Date.now()).slice(-4);
@@ -325,15 +325,15 @@ export function generateTemporaryPassword(length = 10): string {
   const digits = '23456789';
   const all = `${upper}${lower}${digits}`;
   const chars = [
-    upper[crypto.randomInt(0, upper.length)],
-    lower[crypto.randomInt(0, lower.length)],
-    digits[crypto.randomInt(0, digits.length)],
+    upper[randomInt(0, upper.length)],
+    lower[randomInt(0, lower.length)],
+    digits[randomInt(0, digits.length)],
   ];
   while (chars.length < Math.max(8, length)) {
-    chars.push(all[crypto.randomInt(0, all.length)]);
+    chars.push(all[randomInt(0, all.length)]);
   }
   for (let i = chars.length - 1; i > 0; i--) {
-    const j = crypto.randomInt(0, i + 1);
+    const j = randomInt(0, i + 1);
     [chars[i], chars[j]] = [chars[j], chars[i]];
   }
   return chars.join('');

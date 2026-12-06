@@ -1,7 +1,16 @@
-import crypto from 'node:crypto';
-import type { NextFunction, Request, Response } from './httpTypes';
+import type { ApiRequest, ApiResponse, RouteNext } from './router';
 import { execSql, queryAll, queryOne, type SqlExecutor } from './db';
 import { getRuntimeEnvVar } from './env';
+import {
+  aesGcmDecryptHex,
+  aesGcmEncryptHex,
+  hashPassword as webHashPassword,
+  randomBytes,
+  randomHex,
+  sha256Bytes,
+  sha256Hex,
+  verifyPassword as webVerifyPassword,
+} from './webCrypto';
 
 export type RoleName =
   | 'super_admin'
@@ -65,7 +74,7 @@ export function hasRole(user: AuthenticatedUser | undefined, ...allowed: RoleNam
   return allowed.some((r) => user.roles.includes(r));
 }
 
-export interface AuthRequest extends Request {
+export interface AuthRequest extends ApiRequest {
   user?: AuthenticatedUser;
   sessionToken?: string;
 }
@@ -73,14 +82,14 @@ export interface AuthRequest extends Request {
 export const SESSION_COOKIE_NAME = 'edumanage_session';
 
 // Server-side AES-256-GCM key derivation for payment gateway & student login credentials
-const runtimeFallbackKey = crypto.randomBytes(32);
+const runtimeFallbackKey = randomBytes(32);
 let persistedFallbackSeed = '';
 
 export function setPersistedEncryptionSeed(seed: string): void {
   persistedFallbackSeed = seed.trim();
 }
 
-function getEncryptionKey(): Buffer {
+async function getEncryptionKey(): Promise<Uint8Array> {
   const seed = (
     getRuntimeEnvVar('SESSION_SECRET') ||
     getRuntimeEnvVar('TURSO_AUTH_TOKEN') ||
@@ -88,61 +97,38 @@ function getEncryptionKey(): Buffer {
     ''
   ).trim();
   if (!seed) return runtimeFallbackKey;
-  return crypto.createHash('sha256').update(seed).digest();
+  return sha256Bytes(seed);
 }
 
-export function encryptSecret(plaintext: string): string {
-  const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', getEncryptionKey(), iv);
-  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+export async function encryptSecret(plaintext: string): Promise<string> {
+  const key = await getEncryptionKey();
+  return aesGcmEncryptHex(plaintext, key);
 }
 
-export function decryptSecret(ciphertext: string): string {
+export async function decryptSecret(ciphertext: string): Promise<string> {
   if (!ciphertext || typeof ciphertext !== 'string') return '';
-  const parts = ciphertext.split(':');
-  if (parts.length !== 3) return '';
-  try {
-    const iv = Buffer.from(parts[0], 'hex');
-    const tag = Buffer.from(parts[1], 'hex');
-    const encrypted = Buffer.from(parts[2], 'hex');
-    if (iv.length !== 12 || tag.length !== 16) return '';
-    const decipher = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), iv);
-    decipher.setAuthTag(tag);
-    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
-  } catch {
-    return '';
-  }
+  const key = await getEncryptionKey();
+  return aesGcmDecryptHex(ciphertext, key);
 }
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+export async function hashPassword(password: string): Promise<string> {
+  return webHashPassword(password);
 }
 
-export function verifyPassword(password: string, storedHash: string): boolean {
-  const parts = storedHash.split(':');
-  if (parts.length !== 2) return false;
-  const [salt, originalHex] = parts;
-  if (!salt || !originalHex) return false;
-  const derivedBuf = crypto.scryptSync(password, salt, 64);
-  const originalBuf = Buffer.from(originalHex, 'hex');
-  if (derivedBuf.length !== originalBuf.length) return false;
-  return crypto.timingSafeEqual(derivedBuf, originalBuf);
+export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  return webVerifyPassword(password, storedHash);
 }
 
-export function hashSessionToken(rawToken: string): string {
-  return crypto.createHash('sha256').update(rawToken).digest('hex');
+export async function hashSessionToken(rawToken: string): Promise<string> {
+  return sha256Hex(rawToken);
 }
 
 export async function createSession(
   userId: number,
   remember: boolean
 ): Promise<{ token: string; expiresAt: Date }> {
-  const rawToken = crypto.randomBytes(32).toString('hex');
-  const tokenHash = hashSessionToken(rawToken);
+  const rawToken = randomHex(32);
+  const tokenHash = await hashSessionToken(rawToken);
   const ttlMs = remember ? 30 * 24 * 60 * 60 * 1000 : 12 * 60 * 60 * 1000;
   const expiresAt = new Date(Date.now() + ttlMs);
 
@@ -157,7 +143,7 @@ export async function createSession(
 }
 
 export async function revokeSession(rawToken: string): Promise<void> {
-  const tokenHash = hashSessionToken(rawToken);
+  const tokenHash = await hashSessionToken(rawToken);
   await execSql('DELETE FROM sessions WHERE token_hash = ?', [tokenHash]);
 }
 
@@ -336,7 +322,7 @@ export function parseCookies(cookieHeader: string | undefined): Record<string, s
   return result;
 }
 
-export function extractTokenFromRequest(req: Request): { token: string | null; fromCookie: boolean } {
+export function extractTokenFromRequest(req: ApiRequest): { token: string | null; fromCookie: boolean } {
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.slice(7).trim();
@@ -353,7 +339,7 @@ function isMutatingMethod(method: string): boolean {
   return ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method.toUpperCase());
 }
 
-function verifyCsrfForCookieAuth(req: Request): boolean {
+function verifyCsrfForCookieAuth(req: ApiRequest): boolean {
   const requestedWith = req.headers['x-requested-with'];
   if (requestedWith === 'XMLHttpRequest') return true;
   const origin = req.headers.origin;
@@ -369,7 +355,7 @@ function verifyCsrfForCookieAuth(req: Request): boolean {
   return false;
 }
 
-export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction): Promise<void> {
+export async function requireAuth(req: AuthRequest, res: ApiResponse, next: RouteNext): Promise<void> {
   try {
     const extracted = extractTokenFromRequest(req);
     const cookies = parseCookies(req.headers.cookie);
@@ -397,7 +383,7 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
         return;
       }
 
-      const tokenHash = hashSessionToken(candidate.token);
+      const tokenHash = await hashSessionToken(candidate.token);
       const sessionRow = await queryOne<{ user_id: number; expires_at: string }>(
         `SELECT user_id, expires_at
          FROM sessions
@@ -457,7 +443,7 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
 }
 
 export function requireRole(allowedRoles: RoleName[]) {
-  return (req: AuthRequest, res: Response, next: NextFunction): void => {
+  return (req: AuthRequest, res: ApiResponse, next: RouteNext): void => {
     if (!req.user) {
       res.status(401).json({ error: 'Authentication required' });
       return;
@@ -472,8 +458,8 @@ export function requireRole(allowedRoles: RoleName[]) {
 }
 
 export function setSessionCookie(
-  res: Response,
-  req: Request,
+  res: ApiResponse,
+  req: ApiRequest,
   token: string,
   expiresAt: Date,
   remember = true
@@ -496,7 +482,7 @@ export function setSessionCookie(
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
-export function clearSessionCookie(res: Response, req: Request): void {
+export function clearSessionCookie(res: ApiResponse, req: ApiRequest): void {
   const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
   const parts = [
     `${SESSION_COOKIE_NAME}=`,
@@ -537,7 +523,7 @@ export async function logActivity(params: {
   );
 }
 
-export function getClientIp(req: Request): string {
+export function getClientIp(req: ApiRequest): string {
   const fwd = req.headers['x-forwarded-for'];
   if (typeof fwd === 'string' && fwd.trim()) {
     return fwd.split(',')[0].trim().slice(0, 64);
@@ -545,7 +531,7 @@ export function getClientIp(req: Request): string {
   if (Array.isArray(fwd) && fwd[0]) {
     return fwd[0].split(',')[0].trim().slice(0, 64);
   }
-  return String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/, '').slice(0, 64);
+  return String(req.ip || '').replace(/^::ffff:/, '').slice(0, 64);
 }
 
 export async function logAuditEvent(params: {
@@ -586,7 +572,7 @@ export async function logAuditEvent(params: {
       prevStr,
       nextStr,
       params.reason || '',
-      params.correlationId || crypto.randomUUID().slice(0, 12),
+      params.correlationId || globalThis.crypto.randomUUID().slice(0, 12),
       params.ipAddress || '',
     ],
     executor

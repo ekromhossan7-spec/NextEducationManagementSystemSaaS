@@ -1,4 +1,4 @@
-import type { Express, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiResponse as Response } from '../router';
 import { execSql, queryAll, queryOne, withTransaction } from '../db';
 import {
   FINANCE_ROLES,

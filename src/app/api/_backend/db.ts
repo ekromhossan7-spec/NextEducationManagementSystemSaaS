@@ -1,6 +1,3 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { createClient, type Client, type InArgs, type Transaction } from '@libsql/client';
 import { setPersistedEncryptionSeed } from './auth';
 import {
@@ -9,6 +6,7 @@ import {
   isServerlessRuntimeEnv,
   prefetchCloudflareSecrets,
 } from './env';
+import { randomHex } from './webCrypto';
 
 const VALID_DB_URL_PROTOCOL_RE = /^(libsql:\/\/|https?:\/\/|file:)/i;
 
@@ -56,11 +54,7 @@ function resolveValidatedDatabaseConfig(): { url: string; authToken?: string } {
         'TURSO_DATABASE_URL is missing for Cloudflare/serverless hosting. Set TURSO_DATABASE_URL (e.g. libsql://<db>-<org>.turso.io) and TURSO_AUTH_TOKEN in your Cloudflare Workers Variables and secrets and redeploy.'
       );
     }
-    const dataDir = path.resolve(process.cwd(), 'data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
-    }
-    resolvedUrl = `file:${path.join(dataDir, 'edumanage.db')}`;
+    resolvedUrl = 'file:edumanage.db';
   }
 
   if (resolvedUrl.startsWith('eyJ')) {
@@ -379,7 +373,7 @@ async function loadOrCreatePersistedCipherKey(): Promise<void> {
       setPersistedEncryptionSeed(existing.value);
       return;
     }
-    const generated = crypto.randomBytes(32).toString('hex');
+    const generated = randomHex(32);
     await execSql(
       "INSERT OR IGNORE INTO system_meta (key, value) VALUES ('credential_cipher_key', ?)",
       [generated]

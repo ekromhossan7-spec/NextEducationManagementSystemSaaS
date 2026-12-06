@@ -1,5 +1,4 @@
-import crypto from 'node:crypto';
-import type { Express, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiResponse as Response } from '../router';
 import { ensureInstitutionDefaults, execSql, queryAll, queryOne, withTransaction } from '../db';
 import {
   ACADEMIC_ROLES,
@@ -293,7 +292,7 @@ export function registerBulkRoutes(app: Express): void {
               ? r.password
               : explicitDefaultPassword || (role === 'student' ? generateTemporaryPassword() : 'EduPass@2026');
           const status = r.status === 'inactive' ? 'inactive' : 'active';
-          const passwordHash = hashPassword(rowPassword);
+          const passwordHash = await hashPassword(rowPassword);
 
           const importedStudent = await withTransaction(async (tx) => {
             const loginUserId = role === 'student' ? await generateUniqueStudentLoginUserId(orgId, tx) : null;
@@ -354,7 +353,7 @@ export function registerBulkRoutes(app: Express): void {
                   sanitizeText(r.guardian_email, 160),
                   sanitizeText(r.present_address || r.address, 240),
                   sanitizeText(r.emergency_contact, 40),
-                  encryptSecret(rowPassword),
+                  await encryptSecret(rowPassword),
                 ],
                 tx
               );
@@ -662,7 +661,7 @@ export function registerBulkRoutes(app: Express): void {
         let importedCount = 0;
         let skippedCount = 0;
         const errors: BulkRowError[] = [];
-        const corrId = crypto.randomUUID().slice(0, 12);
+        const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
         await withTransaction(async (tx) => {
           for (let idx = 0; idx < parsed.rows.length; idx++) {
@@ -1056,7 +1055,7 @@ export function registerBulkRoutes(app: Express): void {
               const ownerRes = await execSql(
                 `INSERT INTO users (organization_id, full_name, email, password_hash, status, email_verified)
                  VALUES (?, ?, ?, ?, 'active', 1)`,
-                [createdOrgId, ownerName, ownerEmail, hashPassword(ownerPassword)],
+                [createdOrgId, ownerName, ownerEmail, await hashPassword(ownerPassword)],
                 tx
               );
               await setUserRole(ownerRes.lastInsertRowid, 'org_owner', tx);

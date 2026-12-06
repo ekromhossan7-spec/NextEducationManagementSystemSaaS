@@ -1,5 +1,5 @@
-import crypto from 'node:crypto';
-import type { Express, Request, Response } from './httpTypes';
+import type { NextRouteApp as Express, ApiRequest as Request, ApiResponse as Response } from './router';
+import { randomInt, timingSafeEqualStrings } from './webCrypto';
 import { ensureInstitutionDefaults, execSql, queryAll, queryOne, withTransaction } from './db';
 import {
   ALL_ROLES,
@@ -108,7 +108,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      const passwordHash = hashPassword(password);
+      const passwordHash = await hashPassword(password);
       const outcome = await withTransaction(async (tx) => {
         if (await hasSuperAdminInDb(tx)) {
           return { conflict: true as const, userId: 0 };
@@ -165,9 +165,7 @@ export function registerRoutes(app: Express): void {
 
       const envAdmin = getEnvSuperAdminConfig();
       if (!isNumericId && envAdmin && email === envAdmin.email) {
-        const envPassBuf = Buffer.from(envAdmin.password);
-        const reqPassBuf = Buffer.from(password);
-        const matches = envPassBuf.length === reqPassBuf.length && crypto.timingSafeEqual(envPassBuf, reqPassBuf);
+        const matches = timingSafeEqualStrings(envAdmin.password, password);
         if (!matches) {
           res.status(401).json({ error: 'Invalid credentials.' });
           return;
@@ -181,7 +179,7 @@ export function registerRoutes(app: Express): void {
           const info = await execSql(
             `INSERT INTO users (organization_id, full_name, email, password_hash, status, email_verified)
              VALUES (NULL, 'Platform Super Admin', ?, ?, 'active', 1)`,
-            [envAdmin.email, hashPassword(envAdmin.password)]
+            [envAdmin.email, await hashPassword(envAdmin.password)]
           );
           await setUserRole(info.lastInsertRowid, 'super_admin');
           existingAdmin = { id: info.lastInsertRowid };
@@ -209,7 +207,7 @@ export function registerRoutes(app: Express): void {
         [isNumericId ? rawIdentifier : email]
       );
 
-      if (!userRow || !verifyPassword(password, userRow.password_hash)) {
+      if (!userRow || !(await verifyPassword(password, userRow.password_hash))) {
         res.status(401).json({ error: 'Invalid credentials.' });
         return;
       }
@@ -367,7 +365,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
 
-      const code = String(crypto.randomInt(100000, 999999));
+      const code = String(randomInt(100000, 999999));
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
 
       await execSql(
@@ -485,13 +483,13 @@ export function registerRoutes(app: Express): void {
       const row = await queryOne<{ password_hash: string }>('SELECT password_hash FROM users WHERE id = ?', [
         req.user!.id,
       ]);
-      if (!row || !verifyPassword(currentPassword, row.password_hash)) {
+      if (!row || !(await verifyPassword(currentPassword, row.password_hash))) {
         res.status(400).json({ error: 'Current password is incorrect.' });
         return;
       }
 
       await execSql("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?", [
-        hashPassword(newPassword),
+        await hashPassword(newPassword),
         req.user!.id,
       ]);
       await execSql(
@@ -502,7 +500,7 @@ export function registerRoutes(app: Express): void {
       if (req.sessionToken) {
         await execSql('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', [
           req.user!.id,
-          hashSessionToken(req.sessionToken),
+          await hashSessionToken(req.sessionToken),
         ]);
       }
 
@@ -886,7 +884,7 @@ export function registerRoutes(app: Express): void {
           const ownerRes = await execSql(
             `INSERT INTO users (organization_id, full_name, email, password_hash, status, email_verified)
              VALUES (?, ?, ?, ?, 'active', 1)`,
-            [createdOrgId, ownerName, ownerEmail, hashPassword(ownerPassword)],
+            [createdOrgId, ownerName, ownerEmail, await hashPassword(ownerPassword)],
             tx
           );
           await setUserRole(ownerRes.lastInsertRowid, 'org_owner', tx);
@@ -1246,7 +1244,7 @@ export function registerRoutes(app: Express): void {
       }
 
       const effectivePassword = isAutoCredRole && !password ? generateTemporaryPassword(10) : password;
-      const passwordHash = hashPassword(effectivePassword);
+      const passwordHash = await hashPassword(effectivePassword);
       const finalOrgId = role === 'super_admin' ? null : organizationId;
 
       const created = await withTransaction(async (tx) => {
@@ -1379,7 +1377,7 @@ export function registerRoutes(app: Express): void {
       }
 
       const clientIp = getClientIp(req);
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
       await withTransaction(async (tx) => {
         if (fullName !== current.fullName) {
@@ -1568,7 +1566,7 @@ export function registerRoutes(app: Express): void {
       }
 
       const clientIp = getClientIp(req);
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
       await withTransaction(async (tx) => {
         for (const row of existingRows) {
@@ -1719,13 +1717,13 @@ export function registerRoutes(app: Express): void {
         return;
       }
       await execSql("UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ?", [
-        hashPassword(newPassword),
+        await hashPassword(newPassword),
         userId,
       ]);
       if (target && target.roles.includes('student')) {
         await execSql(
           'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ?',
-          [encryptSecret(newPassword), userId]
+          [await encryptSecret(newPassword), userId]
         );
       }
       await execSql('DELETE FROM sessions WHERE user_id = ? AND user_id != ?', [userId, req.user!.id]);
@@ -1835,7 +1833,7 @@ export function registerRoutes(app: Express): void {
   ): Promise<{ softDeletedCount: number; hardDeletedCount: number }> {
     let softDeletedCount = 0;
     let hardDeletedCount = 0;
-    const corrId = crypto.randomUUID().slice(0, 12);
+    const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
     await withTransaction(async (tx) => {
       for (const uid of userIds) {
@@ -2030,7 +2028,7 @@ export function registerRoutes(app: Express): void {
 
       const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin role removal';
       const clientIp = getClientIp(req);
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
       let updatedCount = 0;
 
       await withTransaction(async (tx) => {
@@ -2323,7 +2321,7 @@ export function registerRoutes(app: Express): void {
 
       const reason = sanitizeText(req.body?.reason, 200) || 'Super Admin institution admin role assignment';
       const clientIp = getClientIp(req);
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
       let assigned = 0;
       let skippedAlreadyAssigned = 0;

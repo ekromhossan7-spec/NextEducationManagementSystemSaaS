@@ -1,4 +1,4 @@
-import type { Express, Request, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiRequest as Request, ApiResponse as Response } from '../router';
 import { execSql, queryAll, queryOne } from '../db';
 import {
   extractTokenFromRequest,
@@ -155,7 +155,7 @@ export function registerUiCustomizationRoutes(app: Express): void {
       let currentUser: Awaited<ReturnType<typeof loadUserById>> = null;
       const { token } = extractTokenFromRequest(req);
       if (token) {
-        const tokenHash = hashSessionToken(token);
+        const tokenHash = await hashSessionToken(token);
         const sess = await queryOne<{ user_id: number }>(
           "SELECT user_id FROM sessions WHERE token_hash = ? AND expires_at > datetime('now')",
           [tokenHash]

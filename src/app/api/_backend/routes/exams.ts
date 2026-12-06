@@ -1,5 +1,4 @@
-import crypto from 'node:crypto';
-import type { Express, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiResponse as Response } from '../router';
 import { execSql, queryAll, queryOne, withTransaction, type SqlExecutor } from '../db';
 import {
   ACADEMIC_ROLES,
@@ -1637,7 +1636,7 @@ export function registerExamRoutes(app: Express): void {
         ? Number(examSubject.theory_full_marks)
         : fullMarks;
       const practicalMax = Number(examSubject.practical_full_marks ?? 0);
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
       const normalizedEntries: Array<{
         studentUserId: number;
@@ -2108,7 +2107,7 @@ export function registerExamRoutes(app: Express): void {
         }
       }
 
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
 
       await withTransaction(async (tx) => {
         for (const item of normalized) {

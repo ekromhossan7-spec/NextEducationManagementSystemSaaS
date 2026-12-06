@@ -4,9 +4,9 @@ Multi-tenant Education Management System SaaS built with **Next.js (App Router)*
 
 ## Architecture
 
-- **Frontend (`src/app/`, `src/views/`, `src/components/`, `src/context/`)**: Next.js App Router single-entry client application preserving the centralized Sign-In / First-Run Super Admin setup flow and all role-based portals (`SuperAdminDashboard`, `OrgAdminDashboard`, `TeacherDashboard`, `GuardianDashboard`, `StudentDashboard`, `ProfilePage`).
-- **Backend API (`src/app/api/[[...route]]/route.ts`, `src/server/`)**: Native Next.js App Router Route Handler dispatching all `/api/*` endpoints through `NextApiRouter`, including session/Bearer auth, CSRF checks, AES-256-GCM secret encryption, academic management, attendance, examinations & online tests, student fee billing & general ledger, income/expense accounting, bulk CSV import, platform announcements, login-page customization, and UI theming.
-- **Database (`src/server/db.ts`)**: `@libsql/client` supporting remote **Turso** (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`) for Cloudflare Workers / serverless production and local SQLite (`data/edumanage.db`) for local Node.js development.
+- **Frontend (`src/app/`, `src/views/`, `src/components/`, `src/context/`)**: Next.js App Router single-entry React 19 application preserving the centralized Sign-In / First-Run Super Admin setup flow and all role-based portals (`SuperAdminDashboard`, `OrgAdminDashboard`, `TeacherDashboard`, `GuardianDashboard`, `StudentDashboard`, `ProfilePage`).
+- **Backend API (`src/app/api/[[...route]]/route.ts`, `src/app/api/_backend/`)**: Pure Next.js App Router Route Handler using Web Standard APIs (`globalThis.crypto`, `crypto.subtle`, `TextEncoder`) and `NextRequest`/`NextResponse` routing (no standalone Node.js or Express server files).
+- **Database (`src/app/api/_backend/db.ts`)**: `@libsql/client` supporting remote **Turso** (`TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`) for Cloudflare Workers / serverless production and local libSQL (`file:edumanage.db`) for local development.
 
 ## Local Development
 

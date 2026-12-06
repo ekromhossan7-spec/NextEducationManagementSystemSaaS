@@ -1,5 +1,55 @@
 import { NextRequest, NextResponse } from 'next/server';
-import type { Express, Request, Response, RouteHandler } from './httpTypes';
+import { utf8ByteLength } from './webCrypto';
+
+export interface IncomingHeaders {
+  authorization?: string;
+  cookie?: string;
+  origin?: string;
+  host?: string;
+  'x-forwarded-host'?: string;
+  'x-forwarded-proto'?: string;
+  'x-forwarded-for'?: string | string[];
+  'x-requested-with'?: string;
+  'content-type'?: string;
+  'content-length'?: string;
+  [key: string]: string | string[] | undefined;
+}
+
+export interface ApiRequest {
+  method: string;
+  path: string;
+  originalUrl: string;
+  headers: IncomingHeaders;
+  query: Record<string, string | string[] | undefined>;
+  params: Record<string, string>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  body: any;
+  ip?: string;
+  secure?: boolean;
+}
+
+export interface ApiResponse {
+  headersSent: boolean;
+  status(code: number): ApiResponse;
+  json(body: unknown): ApiResponse;
+  send(body?: unknown): ApiResponse;
+  setHeader(name: string, value: string | string[]): void;
+  getHeader(name: string): string | string[] | undefined;
+}
+
+export type RouteNext = () => void;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type RouteHandler = (req: any, res: ApiResponse, next: RouteNext) => unknown | Promise<unknown>;
+
+export interface NextRouteApp {
+  get(path: string, ...handlers: RouteHandler[]): void;
+  post(path: string, ...handlers: RouteHandler[]): void;
+  put(path: string, ...handlers: RouteHandler[]): void;
+  patch(path: string, ...handlers: RouteHandler[]): void;
+  delete(path: string, ...handlers: RouteHandler[]): void;
+  use(pathOrHandler: string | RouteHandler, ...handlers: RouteHandler[]): void;
+}
 
 interface RegisteredRoute {
   method: string;
@@ -13,7 +63,7 @@ interface RegisteredMiddleware {
   handlers: RouteHandler[];
 }
 
-type ErrorHandler = (err: unknown, req: Request, res: Response, next: () => void) => unknown;
+type ErrorHandler = (err: unknown, req: ApiRequest, res: ApiResponse, next: () => void) => unknown;
 
 function normalizePath(p: string): string {
   if (!p || p === '/') return '/';
@@ -43,7 +93,7 @@ function matchRoute(
   return params;
 }
 
-class ResponseAdapter implements Response {
+class ResponseAdapter implements ApiResponse {
   headersSent = false;
   statusCode = 200;
   private headerMap = new Map<string, string>();
@@ -51,7 +101,7 @@ class ResponseAdapter implements Response {
   private bodyPayload: string | null = null;
   private isJsonBody = false;
 
-  status(code: number): Response {
+  status(code: number): ApiResponse {
     this.statusCode = code;
     return this;
   }
@@ -74,14 +124,14 @@ class ResponseAdapter implements Response {
     return this.headerMap.get(lower);
   }
 
-  json(body: unknown): Response {
+  json(body: unknown): ApiResponse {
     this.isJsonBody = true;
     this.bodyPayload = JSON.stringify(body);
     this.headersSent = true;
     return this;
   }
 
-  send(body?: unknown): Response {
+  send(body?: unknown): ApiResponse {
     if (body === undefined || body === null) {
       this.bodyPayload = '';
     } else if (typeof body === 'object') {
@@ -115,7 +165,7 @@ class ResponseAdapter implements Response {
   }
 }
 
-export class NextApiRouter implements Express {
+export class NextApiRouter implements NextRouteApp {
   private routes: RegisteredRoute[] = [];
   private middlewares: RegisteredMiddleware[] = [];
   private errorHandlers: ErrorHandler[] = [];
@@ -206,7 +256,7 @@ export class NextApiRouter implements Express {
         return NextResponse.json({ error: 'Request payload exceeds 5MB limit.' }, { status: 413 });
       }
       const rawText = await nextReq.text().catch(() => '');
-      if (Buffer.byteLength(rawText, 'utf8') > maxBytes) {
+      if (utf8ByteLength(rawText) > maxBytes) {
         return NextResponse.json({ error: 'Request payload exceeds 5MB limit.' }, { status: 413 });
       }
       if (rawText.trim()) {
@@ -226,7 +276,7 @@ export class NextApiRouter implements Express {
     const fwdProto = (headersObj['x-forwarded-proto'] as string | undefined) || '';
     const isHttps = fwdProto === 'https' || url.protocol === 'https:';
 
-    const req: Request = {
+    const req: ApiRequest = {
       method,
       path: reqPath,
       originalUrl: `${url.pathname}${url.search}`,
@@ -236,13 +286,11 @@ export class NextApiRouter implements Express {
       body: parsedBody,
       ip: fwdFor ? fwdFor.split(',')[0].trim() : undefined,
       secure: isHttps,
-      socket: { remoteAddress: fwdFor ? fwdFor.split(',')[0].trim() : undefined },
     };
 
     const res = new ResponseAdapter();
 
     try {
-      // Run prefix/global middlewares first
       for (const mw of this.middlewares) {
         if (res.headersSent) break;
         if (mw.prefix && reqPath !== mw.prefix && !reqPath.startsWith(`${mw.prefix}/`)) {
@@ -263,7 +311,6 @@ export class NextApiRouter implements Express {
         }
       }
 
-      // Match route
       for (const route of this.routes) {
         if (route.method !== method) continue;
         const matchedParams = matchRoute(route.segments, reqSegments);

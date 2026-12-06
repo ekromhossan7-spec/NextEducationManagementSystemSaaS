@@ -1,5 +1,4 @@
-import crypto from 'node:crypto';
-import type { Express, Response } from '../httpTypes';
+import type { NextRouteApp as Express, ApiResponse as Response } from '../router';
 import { execSql, queryAll, queryOne, withTransaction } from '../db';
 import {
   ACADEMIC_ROLES,
@@ -46,15 +45,15 @@ const ROLE_DISPLAY_NAMES: Record<string, string> = {
   guardian: 'Guardian',
 };
 
-function attachStudentCredentialFields<T extends Record<string, unknown>>(
+async function attachStudentCredentialFields<T extends Record<string, unknown>>(
   row: T,
   canViewCredentials: boolean
-): T {
+): Promise<T> {
   const clone = { ...row } as Record<string, unknown>;
   const enc = typeof clone.encrypted_login_password === 'string' ? clone.encrypted_login_password : '';
   delete clone.encrypted_login_password;
   if (canViewCredentials) {
-    clone.portal_password = enc ? decryptSecret(enc) : '';
+    clone.portal_password = enc ? await decryptSecret(enc) : '';
     clone.password_changed_by_student = Number(clone.password_changed_by_student ?? 0);
   } else {
     delete clone.portal_password;
@@ -1138,11 +1137,13 @@ export function registerAcademicRoutes(app: Express): void {
       ]);
 
       const canViewStudentCredentials = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
-      const users = rawUsers.map((u) => {
-        const sanitized =
-          u.role === 'student' ? sanitizeStudentRecordForRole(u, req.user!.primaryRole, settings.fieldPermissions) : u;
-        return attachStudentCredentialFields(sanitized, u.role === 'student' && canViewStudentCredentials);
-      });
+      const users = await Promise.all(
+        rawUsers.map(async (u) => {
+          const sanitized =
+            u.role === 'student' ? sanitizeStudentRecordForRole(u, req.user!.primaryRole, settings.fieldPermissions) : u;
+          return attachStudentCredentialFields(sanitized, u.role === 'student' && canViewStudentCredentials);
+        })
+      );
 
       res.json({ users });
     } catch (err) {
@@ -1446,10 +1447,12 @@ export function registerAcademicRoutes(app: Express): void {
       ]);
 
       const canViewStudentCredentials = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
-      const students = rawStudents.map((s) =>
-        attachStudentCredentialFields(
-          sanitizeStudentRecordForRole(s, req.user!.primaryRole, settings.fieldPermissions),
-          canViewStudentCredentials
+      const students = await Promise.all(
+        rawStudents.map((s) =>
+          attachStudentCredentialFields(
+            sanitizeStudentRecordForRole(s, req.user!.primaryRole, settings.fieldPermissions),
+            canViewStudentCredentials
+          )
         )
       );
 
@@ -1606,7 +1609,7 @@ export function registerAcademicRoutes(app: Express): void {
       const effectiveUserStatus = academicStatus === 'inactive' ? 'inactive' : status;
 
       const effectivePassword = isAutoCredRole && !rawPassword ? generateTemporaryPassword(10) : rawPassword;
-      const passwordHash = hashPassword(effectivePassword);
+      const passwordHash = await hashPassword(effectivePassword);
       const mobileInput = sanitizeText(req.body?.mobile || req.body?.guardianPhone, 40);
 
       const createdOutcome = await withTransaction(async (tx) => {
@@ -1711,7 +1714,7 @@ export function registerAcademicRoutes(app: Express): void {
               sanitizeText(req.body?.previousInstitution, 160),
               sanitizeText(req.body?.notes, 500),
               sanitizeText(req.body?.remarks, 500),
-              encryptSecret(effectivePassword),
+              await encryptSecret(effectivePassword),
             ],
             tx
           );
@@ -1887,7 +1890,7 @@ export function registerAcademicRoutes(app: Express): void {
         return;
       }
 
-      const corrId = crypto.randomUUID().slice(0, 12);
+      const corrId = globalThis.crypto.randomUUID().slice(0, 12);
       const clientIp = getClientIp(req);
 
       await withTransaction(async (tx) => {
@@ -2275,12 +2278,12 @@ export function registerAcademicRoutes(app: Express): void {
           if (rawNewStudentPassword) {
             await execSql(
               "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
-              [hashPassword(rawNewStudentPassword), targetId, orgId],
+              [await hashPassword(rawNewStudentPassword), targetId, orgId],
               tx
             );
             await execSql(
               'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ? AND organization_id = ?',
-              [encryptSecret(rawNewStudentPassword), targetId, orgId],
+              [await encryptSecret(rawNewStudentPassword), targetId, orgId],
               tx
             );
             await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
@@ -2366,13 +2369,13 @@ export function registerAcademicRoutes(app: Express): void {
       await withTransaction(async (tx) => {
         await execSql(
           "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
-          [hashPassword(newPassword), targetId, orgId],
+          [await hashPassword(newPassword), targetId, orgId],
           tx
         );
         if (targetIsStudent) {
           await execSql(
             'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ? AND organization_id = ?',
-            [encryptSecret(newPassword), targetId, orgId],
+            [await encryptSecret(newPassword), targetId, orgId],
             tx
           );
         }
@@ -2496,7 +2499,7 @@ export function registerAcademicRoutes(app: Express): void {
       }
 
       const canViewStudentAudit = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
-      const student = attachStudentCredentialFields(
+      const student = await attachStudentCredentialFields(
         sanitizeStudentRecordForRole(rawStudent, req.user!.primaryRole, settings.fieldPermissions),
         canViewStudentAudit
       );

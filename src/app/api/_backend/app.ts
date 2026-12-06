@@ -1,7 +1,7 @@
 import type { NextRequest, NextResponse } from 'next/server';
 import { initializeDatabase } from './db';
-import type { NextFunction, Request, Response } from './httpTypes';
-import { NextApiRouter } from './nextRouter';
+import type { ApiRequest, ApiResponse, RouteNext } from './router';
+import { NextApiRouter } from './router';
 import { registerRoutes } from './routes';
 
 let dbInitPromise: Promise<void> | null = null;
@@ -20,13 +20,13 @@ export function ensureDatabaseInitialized(): Promise<void> {
 export function createApiRouter(): NextApiRouter {
   const app = new NextApiRouter();
 
-  app.use((_req: Request, res: Response, next: NextFunction) => {
+  app.use((_req: ApiRequest, res: ApiResponse, next: RouteNext) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     next();
   });
 
-  app.use('/api', async (_req: Request, res: Response, next: NextFunction) => {
+  app.use('/api', async (_req: ApiRequest, res: ApiResponse, next: RouteNext) => {
     try {
       await ensureDatabaseInitialized();
     } catch (err) {
@@ -51,7 +51,7 @@ export function createApiRouter(): NextApiRouter {
 
   registerRoutes(app);
 
-  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use('/api', (err: unknown, _req: ApiRequest, res: ApiResponse, _next: RouteNext) => {
     console.error('Unhandled API error:', err);
     if (!res.headersSent) {
       res.status(500).json({ error: 'Internal server error.' });
