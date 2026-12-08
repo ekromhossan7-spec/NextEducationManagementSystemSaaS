@@ -663,6 +663,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   const openEditUserModal = (u: PlatformUserRecord, options?: { lockStudent?: boolean }) => {
     setEditingUser(u);
     setLockRoleToStudent(Boolean(options?.lockStudent));
+    setLoginUserIdPreview(u.login_user_id || '');
     setUserForm({
       fullName: u.full_name || '',
       email: u.email || '',
@@ -3116,9 +3117,9 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       >
         <form onSubmit={handleSaveUser} className="space-y-4">
           {(() => {
-            const isAutoCredRole =
-              !editingUser &&
-              (userForm.role === 'student' || STAFF_CREDENTIAL_ROLES.includes(userForm.role));
+            const isCredRole =
+              userForm.role === 'student' || STAFF_CREDENTIAL_ROLES.includes(userForm.role);
+            const isAutoCredRole = isCredRole;
             return (
               <>
                 <div className="grid sm:grid-cols-3 gap-3">

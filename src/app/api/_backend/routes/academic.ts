@@ -2397,12 +2397,12 @@ export function registerAcademicRoutes(app: Express): void {
         }
       }
 
-      const rawNewStudentPassword =
-        targetIsStudent && typeof req.body?.password === 'string' && req.body.password.length > 0
+      const rawNewPassword =
+        typeof req.body?.password === 'string' && req.body.password.length > 0
           ? req.body.password
           : '';
-      if (rawNewStudentPassword && rawNewStudentPassword.length < 8) {
-        res.status(400).json({ error: 'Student password must be at least 8 characters.' });
+      if (rawNewPassword && rawNewPassword.length < 8) {
+        res.status(400).json({ error: 'Password must be at least 8 characters.' });
         return;
       }
 
@@ -2482,6 +2482,36 @@ export function registerAcademicRoutes(app: Express): void {
               tx
             );
           }
+        }
+
+        if (rawNewPassword) {
+          await execSql(
+            "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
+            [await hashPassword(rawNewPassword), targetId, orgId],
+            tx
+          );
+          if (targetIsStudent) {
+            await execSql(
+              'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ? AND organization_id = ?',
+              [await encryptSecret(rawNewPassword), targetId, orgId],
+              tx
+            );
+          }
+          await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
+          await logAuditEvent({
+            organizationId: orgId,
+            actor: req.user!,
+            actionType: 'UPDATE',
+            module: 'Security',
+            entityType: targetIsStudent ? 'Student' : 'User',
+            entityId: targetId,
+            entityLabel: fullName,
+            fieldName: 'password_reset',
+            previousValue: '***',
+            newValue: 'admin_updated',
+            correlationId: corrId,
+            ipAddress: clientIp,
+          }, tx);
         }
 
         if (userMobile !== undefined) {
@@ -2843,15 +2873,15 @@ export function registerAcademicRoutes(app: Express): void {
             );
           }
 
-          if (rawNewStudentPassword) {
+          if (rawNewPassword) {
             await execSql(
               "UPDATE users SET password_hash = ?, updated_at = datetime('now') WHERE id = ? AND organization_id = ?",
-              [await hashPassword(rawNewStudentPassword), targetId, orgId],
+              [await hashPassword(rawNewPassword), targetId, orgId],
               tx
             );
             await execSql(
               'UPDATE student_profiles SET encrypted_login_password = ?, password_changed_by_student = 0 WHERE user_id = ? AND organization_id = ?',
-              [await encryptSecret(rawNewStudentPassword), targetId, orgId],
+              [await encryptSecret(rawNewPassword), targetId, orgId],
               tx
             );
             await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
