@@ -676,6 +676,18 @@ export async function initializeDatabase(): Promise<void> {
         UNIQUE (organization_id, student_user_id, session_id)
       );
 
+      CREATE TABLE IF NOT EXISTS student_subjects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        session_id INTEGER REFERENCES academic_sessions(id) ON DELETE CASCADE,
+        class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
+        subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'dropped', 'completed')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, student_user_id, session_id, class_id, subject_id)
+      );
+
       CREATE TABLE IF NOT EXISTS student_attendance (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
@@ -1530,6 +1542,7 @@ export async function initializeDatabase(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_student_profiles_class_id ON student_profiles(class_id);
       CREATE INDEX IF NOT EXISTS idx_student_profiles_code ON student_profiles(student_code);
       CREATE INDEX IF NOT EXISTS idx_enrollments_org_session ON student_enrollments(organization_id, session_id);
+      CREATE INDEX IF NOT EXISTS idx_student_subjects_lookup ON student_subjects(organization_id, student_user_id, session_id, class_id);
       CREATE INDEX IF NOT EXISTS idx_attendance_org_session_class_date ON student_attendance(organization_id, session_id, class_id, attendance_date);
       CREATE INDEX IF NOT EXISTS idx_attendance_org_student_date ON student_attendance(organization_id, student_user_id, attendance_date);
       CREATE INDEX IF NOT EXISTS idx_exams_org_session ON examinations(organization_id, session_id);

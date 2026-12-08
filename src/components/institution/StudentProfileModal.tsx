@@ -48,6 +48,8 @@ export interface StudentProfileData {
   assignments?: Array<Record<string, unknown>>;
   payments?: Array<Record<string, unknown>>;
   dues?: Array<Record<string, unknown>>;
+  subjects?: Array<Record<string, unknown>>;
+  classSubjects?: Array<Record<string, unknown>>;
   auditHistory?: Array<Record<string, unknown>>;
   auditLogs?: Array<Record<string, unknown>>;
 }

@@ -364,6 +364,14 @@ export function registerAcademicRoutes(app: Express): void {
       const endDate = req.body?.endDate !== undefined ? sanitizeText(req.body.endDate, 20) : existing.end_date;
       const status = ['planned', 'active', 'closed'].includes(req.body?.status) ? req.body.status : existing.status;
 
+      if (name && name !== existing.name) {
+        const dup = await queryOne('SELECT id FROM academic_sessions WHERE organization_id = ? AND name = ? AND id != ?', [orgId, name, id]);
+        if (dup) {
+          res.status(409).json({ error: 'An academic session with this name already exists.' });
+          return;
+        }
+      }
+
       await withTransaction(async (tx) => {
         if (status === 'active' && existing.status !== 'active') {
           await execSql("UPDATE academic_sessions SET status = 'closed' WHERE organization_id = ? AND status = 'active' AND id != ?", [orgId, id], tx);
@@ -375,10 +383,80 @@ export function registerAcademicRoutes(app: Express): void {
         );
       });
 
+      await logActivity({
+        organizationId: orgId,
+        actorUserId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.primaryRole,
+        action: 'Updated Academic Session',
+        module: 'Academic',
+        details: `${name} (${status})`,
+      });
+
       res.json({ session: await queryOne('SELECT * FROM academic_sessions WHERE id = ?', [id]), message: 'Academic session updated.' });
     } catch (err) {
       console.error('Update session failed:', err);
       res.status(500).json({ error: 'Failed to update academic session.' });
+    }
+  });
+
+  app.delete('/api/org/sessions/:id', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const id = Number(req.params.id);
+      const existing = await queryOne<{ id: number; name: string; status: string }>(
+        'SELECT id, name, status FROM academic_sessions WHERE id = ? AND organization_id = ?',
+        [id, orgId]
+      );
+      if (!existing) {
+        res.status(404).json({ error: 'Academic session not found.' });
+        return;
+      }
+
+      // Check all dependent historical records
+      const [enrollments, profiles, exams, attendances, promoFrom, promoTo, feeDues, studentSubjs] = await Promise.all([
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_enrollments WHERE session_id = ? AND organization_id = ?', [id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_profiles WHERE session_id = ? AND organization_id = ?', [id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM examinations WHERE session_id = ? AND organization_id = ?', [id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_attendance WHERE session_id = ? AND organization_id = ?', [id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM promotion_batches WHERE (from_session_id = ? OR to_session_id = ?) AND organization_id = ?', [id, id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM promotion_records WHERE (from_session_id = ? OR to_session_id = ?) AND organization_id = ?', [id, id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_fee_dues WHERE session_id = ? AND organization_id = ?', [id, orgId]),
+        queryOne<{ c: number }>('SELECT COUNT(*) as c FROM student_subjects WHERE session_id = ? AND organization_id = ?', [id, orgId]),
+      ]);
+
+      const reasons: string[] = [];
+      const enrollCount = (enrollments?.c || 0) + (profiles?.c || 0);
+      if (enrollCount > 0) reasons.push(`${enrollCount} student enrollment record(s)`);
+      if ((exams?.c || 0) > 0) reasons.push(`${exams!.c} examination record(s)`);
+      if ((attendances?.c || 0) > 0) reasons.push(`${attendances!.c} student attendance record(s)`);
+      const promoCount = (promoFrom?.c || 0) + (promoTo?.c || 0);
+      if (promoCount > 0) reasons.push(`${promoCount} student promotion batch/record(s)`);
+      if ((feeDues?.c || 0) > 0) reasons.push(`${feeDues!.c} fee due record(s)`);
+      if ((studentSubjs?.c || 0) > 0) reasons.push(`${studentSubjs!.c} student subject assignment(s)`);
+
+      if (reasons.length > 0) {
+        res.status(409).json({
+          error: `Cannot delete academic session "${existing.name}" because it contains associated records: ${reasons.join(', ')}. To preserve academic history and data integrity, you can deactivate or close this session instead.`,
+          canArchive: true,
+        });
+        return;
+      }
+
+      await execSql('DELETE FROM academic_sessions WHERE id = ? AND organization_id = ?', [id, orgId]);
+      await logActivity({
+        organizationId: orgId,
+        actorUserId: req.user!.id,
+        actorName: req.user!.fullName,
+        actorRole: req.user!.primaryRole,
+        action: 'Deleted Academic Session',
+        module: 'Academic',
+        details: `${existing.name}`,
+      });
+      res.json({ message: `Academic session "${existing.name}" has been deleted.` });
+    } catch (err) {
+      console.error('Delete session failed:', err);
+      res.status(500).json({ error: 'Failed to delete academic session.' });
     }
   });
 
@@ -467,7 +545,7 @@ export function registerAcademicRoutes(app: Express): void {
       const sectionQueryParams: Array<string | number> =
         sessionId && Number.isInteger(sessionId) ? [sessionId, sessionId, orgId] : [orgId];
 
-      const [classes, sections] = await Promise.all([
+      const [classes, sections, classSubjectsRows] = await Promise.all([
         sessionValid
           ? queryAll(
               `SELECT
@@ -491,8 +569,23 @@ export function registerAcademicRoutes(app: Express): void {
            ORDER BY c.class_order ASC, s.name ASC`,
           sectionQueryParams
         ),
+        queryAll<{ class_id: number; subject_id: number }>(
+          'SELECT DISTINCT class_id, subject_id FROM class_subjects WHERE organization_id = ?',
+          [orgId]
+        ),
       ]);
-      res.json({ classes, sections });
+
+      const classSubjMap = new Map<number, number[]>();
+      for (const row of classSubjectsRows) {
+        if (!classSubjMap.has(row.class_id)) classSubjMap.set(row.class_id, []);
+        classSubjMap.get(row.class_id)!.push(row.subject_id);
+      }
+      const enrichedClasses = (classes as Array<Record<string, unknown>>).map((c) => ({
+        ...c,
+        subject_ids: classSubjMap.get(Number(c.id)) || [],
+      }));
+
+      res.json({ classes: enrichedClasses, sections });
     } catch (err) {
       console.error('List classes failed:', err);
       res.status(500).json({ error: 'Failed to load classes.' });
@@ -578,6 +671,22 @@ export function registerAcademicRoutes(app: Express): void {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [orgId, name, code, gradeLevel, classOrder, capacity, teacherId, schedule, room, status]
       );
+      const newClassId = Number(result.lastInsertRowid);
+
+      // Save class-wise subject assignments
+      if (Array.isArray(req.body?.subjectIds)) {
+        const chosenIds: number[] = req.body.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
+        for (const sId of chosenIds) {
+          const sExists = await queryOne('SELECT id FROM subjects WHERE id = ? AND organization_id = ?', [sId, orgId]);
+          if (sExists) {
+            await execSql(
+              `INSERT OR IGNORE INTO class_subjects (organization_id, session_id, class_id, subject_id, full_marks, pass_marks, weightage)
+               VALUES (?, NULL, ?, ?, 100, 33, 100)`,
+              [orgId, newClassId, sId]
+            );
+          }
+        }
+      }
 
       await logActivity({
         organizationId: orgId,
@@ -589,7 +698,16 @@ export function registerAcademicRoutes(app: Express): void {
         details: `${name} (${code})`,
       });
 
-      res.status(201).json({ classItem: await queryOne('SELECT * FROM classes WHERE id = ?', [result.lastInsertRowid]), message: 'Class created.' });
+      const created = await queryOne<Record<string, unknown>>('SELECT * FROM classes WHERE id = ?', [newClassId]);
+      const assignedRows = await queryAll<{ subject_id: number }>('SELECT subject_id FROM class_subjects WHERE class_id = ? AND organization_id = ?', [newClassId, orgId]);
+
+      res.status(201).json({
+        classItem: {
+          ...created,
+          subject_ids: assignedRows.map((r) => r.subject_id),
+        },
+        message: 'Class created.',
+      });
     } catch (err) {
       console.error('Create class failed:', err);
       res.status(500).json({ error: 'Failed to create class.' });
@@ -636,10 +754,72 @@ export function registerAcademicRoutes(app: Express): void {
         [name, code, gradeLevel, classOrder, capacity, teacherId, schedule, room, status, classId, orgId]
       );
 
-      res.json({ classItem: await queryOne('SELECT * FROM classes WHERE id = ?', [classId]), message: 'Class updated.' });
+      // Update class-wise subject assignments if provided
+      if (Array.isArray(req.body?.subjectIds)) {
+        const chosenIds: number[] = req.body.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
+        const existingRows = await queryAll<{ id: number; subject_id: number }>(
+          'SELECT id, subject_id FROM class_subjects WHERE class_id = ? AND organization_id = ?',
+          [classId, orgId]
+        );
+        const existingSubjIds = new Set(existingRows.map((r) => r.subject_id));
+        const newSubjIds = new Set(chosenIds);
+
+        // Add newly selected subjects
+        for (const sId of chosenIds) {
+          if (!existingSubjIds.has(sId)) {
+            const sExists = await queryOne('SELECT id FROM subjects WHERE id = ? AND organization_id = ?', [sId, orgId]);
+            if (sExists) {
+              await execSql(
+                `INSERT OR IGNORE INTO class_subjects (organization_id, session_id, class_id, subject_id, full_marks, pass_marks, weightage)
+                 VALUES (?, NULL, ?, ?, 100, 33, 100)`,
+                [orgId, classId, sId]
+              );
+            }
+          }
+        }
+
+        // Remove unselected subjects
+        for (const row of existingRows) {
+          if (!newSubjIds.has(row.subject_id)) {
+            await execSql('DELETE FROM class_subjects WHERE id = ? AND organization_id = ?', [row.id, orgId]);
+          }
+        }
+      }
+
+      const updated = await queryOne<Record<string, unknown>>('SELECT * FROM classes WHERE id = ?', [classId]);
+      const assignedRows = await queryAll<{ subject_id: number }>('SELECT subject_id FROM class_subjects WHERE class_id = ? AND organization_id = ?', [classId, orgId]);
+
+      res.json({
+        classItem: {
+          ...updated,
+          subject_ids: assignedRows.map((r) => r.subject_id),
+        },
+        message: 'Class updated.',
+      });
     } catch (err) {
       console.error('Update class failed:', err);
       res.status(500).json({ error: 'Failed to update class.' });
+    }
+  });
+
+  app.get('/api/org/classes/:id/subjects', requireAuth, requireRole(STAFF_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const classId = Number(req.params.id);
+      const subjects = await queryAll(
+        `SELECT DISTINCT s.id, s.name, s.code, s.subject_type, s.default_full_marks, s.default_pass_marks,
+                cs.teacher_id, u.full_name as teacher_name
+         FROM class_subjects cs
+         JOIN subjects s ON s.id = cs.subject_id AND s.organization_id = cs.organization_id
+         LEFT JOIN users u ON u.id = cs.teacher_id
+         WHERE cs.class_id = ? AND cs.organization_id = ?
+         ORDER BY s.name ASC`,
+        [classId, orgId]
+      );
+      res.json({ subjects });
+    } catch (err) {
+      console.error('Get class subjects failed:', err);
+      res.status(500).json({ error: 'Failed to load class subjects.' });
     }
   });
 
@@ -2237,6 +2417,33 @@ export function registerAcademicRoutes(app: Express): void {
               [orgId, createdId, sessionId, classId, sectionId, rollNumber, enrollStatus],
               tx
             );
+
+            // Populate student_subjects
+            if (Array.isArray(req.body?.subjectIds) && req.body.subjectIds.length > 0) {
+              const chosenIds: number[] = req.body.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
+              for (const sId of chosenIds) {
+                await execSql(
+                  `INSERT OR IGNORE INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, status)
+                   VALUES (?, ?, ?, ?, ?, 'enrolled')`,
+                  [orgId, createdId, sessionId, classId, sId],
+                  tx
+                );
+              }
+            } else {
+              const defaultClassSubjs = await queryAll<{ subject_id: number }>(
+                'SELECT subject_id FROM class_subjects WHERE class_id = ? AND organization_id = ?',
+                [classId, orgId],
+                tx
+              );
+              for (const row of defaultClassSubjs) {
+                await execSql(
+                  `INSERT OR IGNORE INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, status)
+                   VALUES (?, ?, ?, ?, ?, 'enrolled')`,
+                  [orgId, createdId, sessionId, classId, row.subject_id],
+                  tx
+                );
+              }
+            }
           }
         } else if (role === 'guardian' && Array.isArray(req.body?.studentUserIds)) {
           for (const sid of req.body.studentUserIds) {
@@ -2923,6 +3130,24 @@ export function registerAcademicRoutes(app: Express): void {
               [orgId, targetId, nextSessionId, nextClassId, nextSectionId, nextRoll, enrollStatus],
               tx
             );
+
+            // Sync student subjects if provided
+            if (Array.isArray(req.body?.subjectIds)) {
+              const chosenIds: number[] = req.body.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0);
+              await execSql(
+                'DELETE FROM student_subjects WHERE student_user_id = ? AND session_id = ? AND class_id = ? AND organization_id = ?',
+                [targetId, nextSessionId, nextClassId, orgId],
+                tx
+              );
+              for (const sId of chosenIds) {
+                await execSql(
+                  `INSERT INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, status)
+                   VALUES (?, ?, ?, ?, ?, 'enrolled')`,
+                  [orgId, targetId, nextSessionId, nextClassId, sId],
+                  tx
+                );
+              }
+            }
           }
         }
 
@@ -3108,87 +3333,139 @@ export function registerAcademicRoutes(app: Express): void {
         canViewStudentAudit
       );
 
-      const [organization, guardians, enrollments, promotions, results, assignments, payments, dues, auditHistory] =
-        await Promise.all([
-          queryOne<Record<string, unknown>>(
-            `SELECT id, name, code, email, phone, address, logo_url, currency
-             FROM organizations
-             WHERE id = ?`,
-            [orgId]
-          ),
-          queryAll(
-            `SELECT gl.id, gl.relationship, gl.can_view_results, gl.can_view_payments,
-                    g.id as guardian_user_id, g.full_name, g.email,
-                    COALESCE(NULLIF(g.mobile, ''), '') as mobile, g.status
-             FROM guardian_links gl
-             JOIN users g ON g.id = gl.guardian_user_id
-             WHERE gl.student_user_id = ? AND gl.organization_id = ?
-             ORDER BY gl.id DESC`,
-            [studentUserId, orgId]
-          ),
-          queryAll(
-            `SELECT se.*, s.name as session_name, c.name as class_name, sec.name as section_name
-             FROM student_enrollments se
-             JOIN academic_sessions s ON s.id = se.session_id
-             JOIN classes c ON c.id = se.class_id
-             LEFT JOIN sections sec ON sec.id = se.section_id
-             WHERE se.student_user_id = ? AND se.organization_id = ?
-             ORDER BY s.start_date DESC`,
-            [studentUserId, orgId]
-          ),
-          queryAll(
-            `SELECT pr.*, fc.name as from_class_name, tc.name as to_class_name, pb.status as batch_status, s.name as session_name
-             FROM promotion_records pr
-             JOIN promotion_batches pb ON pb.id = pr.batch_id
-             JOIN classes fc ON fc.id = pr.from_class_id
-             JOIN classes tc ON tc.id = pr.to_class_id
-             JOIN academic_sessions s ON s.id = pb.to_session_id
-             WHERE pr.student_user_id = ? AND pr.organization_id = ?
-             ORDER BY pr.id DESC`,
-            [studentUserId, orgId]
-          ),
-          queryAll(
-            `SELECT r.*, e.name as examination_name, e.category, s.name as session_name
-             FROM results r
-             JOIN examinations e ON e.id = r.examination_id
-             JOIN academic_sessions s ON s.id = e.session_id
-             WHERE r.student_user_id = ? AND r.organization_id = ?
-             ORDER BY r.id DESC`,
-            [studentUserId, orgId]
-          ),
-          queryAll(
-            `SELECT a.id, a.title, a.deadline, a.total_marks, sub.name as subject_name,
-                    asub.status as submission_status, asub.obtained_marks, asub.feedback, asub.submitted_at
-             FROM assignments a
-             JOIN subjects sub ON sub.id = a.subject_id
-             LEFT JOIN assignment_submissions asub ON asub.assignment_id = a.id AND asub.student_user_id = ?
-             WHERE a.organization_id = ? AND a.class_id = ?
-             ORDER BY a.id DESC`,
-            [studentUserId, orgId, Number(rawStudent.class_id || 0)]
-          ),
-          queryAll(
-            `SELECT * FROM payment_transactions
-             WHERE student_user_id = ? AND organization_id = ?
-             ORDER BY id DESC`,
-            [studentUserId, orgId]
-          ),
-          queryAll(
-            `SELECT d.*, fp.name as fee_name
-             FROM student_fee_dues d
-             JOIN fee_purposes fp ON fp.id = d.fee_purpose_id
-             WHERE d.student_user_id = ? AND d.organization_id = ?
-             ORDER BY d.id DESC`,
-            [studentUserId, orgId]
-          ),
-          canViewStudentAudit
-            ? queryAll(
-                `SELECT * FROM audit_logs
-                 WHERE organization_id = ? AND (entity_id = ? OR entity_id = ?)
-                 ORDER BY id DESC LIMIT 30`,
-                [orgId, String(rawStudent.student_code || ''), String(studentUserId)]
-              )
-            : Promise.resolve([]),
-        ]);
+      const studentClassId = Number(rawStudent.class_id || 0);
+      const studentSessionId = Number(rawStudent.session_id || 0);
+
+      const [
+        organization,
+        guardians,
+        enrollments,
+        promotions,
+        results,
+        assignments,
+        payments,
+        dues,
+        auditHistory,
+        classSubjectsRows,
+        studentSubjectsRows,
+      ] = await Promise.all([
+        queryOne<Record<string, unknown>>(
+          `SELECT id, name, code, email, phone, address, logo_url, currency
+           FROM organizations
+           WHERE id = ?`,
+          [orgId]
+        ),
+        queryAll(
+          `SELECT gl.id, gl.relationship, gl.can_view_results, gl.can_view_payments,
+                  g.id as guardian_user_id, g.full_name, g.email,
+                  COALESCE(NULLIF(g.mobile, ''), '') as mobile, g.status
+           FROM guardian_links gl
+           JOIN users g ON g.id = gl.guardian_user_id
+           WHERE gl.student_user_id = ? AND gl.organization_id = ?
+           ORDER BY gl.id DESC`,
+          [studentUserId, orgId]
+        ),
+        queryAll(
+          `SELECT se.*, s.name as session_name, c.name as class_name, sec.name as section_name
+           FROM student_enrollments se
+           JOIN academic_sessions s ON s.id = se.session_id
+           JOIN classes c ON c.id = se.class_id
+           LEFT JOIN sections sec ON sec.id = se.section_id
+           WHERE se.student_user_id = ? AND se.organization_id = ?
+           ORDER BY s.start_date DESC`,
+          [studentUserId, orgId]
+        ),
+        queryAll(
+          `SELECT pr.*, fc.name as from_class_name, tc.name as to_class_name, pb.status as batch_status, s.name as session_name
+           FROM promotion_records pr
+           JOIN promotion_batches pb ON pb.id = pr.batch_id
+           JOIN classes fc ON fc.id = pr.from_class_id
+           JOIN classes tc ON tc.id = pr.to_class_id
+           JOIN academic_sessions s ON s.id = pb.to_session_id
+           WHERE pr.student_user_id = ? AND pr.organization_id = ?
+           ORDER BY pr.id DESC`,
+          [studentUserId, orgId]
+        ),
+        queryAll(
+          `SELECT r.*, e.name as examination_name, e.category, s.name as session_name
+           FROM results r
+           JOIN examinations e ON e.id = r.examination_id
+           JOIN academic_sessions s ON s.id = e.session_id
+           WHERE r.student_user_id = ? AND r.organization_id = ?
+           ORDER BY r.id DESC`,
+          [studentUserId, orgId]
+        ),
+        queryAll(
+          `SELECT a.id, a.title, a.deadline, a.total_marks, sub.name as subject_name,
+                  asub.status as submission_status, asub.obtained_marks, asub.feedback, asub.submitted_at
+           FROM assignments a
+           JOIN subjects sub ON sub.id = a.subject_id
+           LEFT JOIN assignment_submissions asub ON asub.assignment_id = a.id AND asub.student_user_id = ?
+           WHERE a.organization_id = ? AND a.class_id = ?
+           ORDER BY a.id DESC`,
+          [studentUserId, orgId, studentClassId]
+        ),
+        queryAll(
+          `SELECT * FROM payment_transactions
+           WHERE student_user_id = ? AND organization_id = ?
+           ORDER BY id DESC`,
+          [studentUserId, orgId]
+        ),
+        queryAll(
+          `SELECT d.*, fp.name as fee_name
+           FROM student_fee_dues d
+           JOIN fee_purposes fp ON fp.id = d.fee_purpose_id
+           WHERE d.student_user_id = ? AND d.organization_id = ?
+           ORDER BY d.id DESC`,
+          [studentUserId, orgId]
+        ),
+        canViewStudentAudit
+          ? queryAll(
+              `SELECT * FROM audit_logs
+               WHERE organization_id = ? AND (entity_id = ? OR entity_id = ?)
+               ORDER BY id DESC LIMIT 30`,
+              [orgId, String(rawStudent.student_code || ''), String(studentUserId)]
+            )
+          : Promise.resolve([]),
+        studentClassId > 0
+          ? queryAll<Record<string, unknown>>(
+              `SELECT DISTINCT s.id, s.name, s.code, s.subject_type, s.default_full_marks, s.default_pass_marks,
+                      cs.full_marks, cs.pass_marks, cs.weightage, cs.teacher_id, u.full_name as teacher_name
+               FROM class_subjects cs
+               JOIN subjects s ON s.id = cs.subject_id AND s.organization_id = cs.organization_id
+               LEFT JOIN users u ON u.id = cs.teacher_id
+               WHERE cs.class_id = ? AND cs.organization_id = ?
+               ORDER BY s.name ASC`,
+              [studentClassId, orgId]
+            )
+          : Promise.resolve([]),
+        queryAll<Record<string, unknown>>(
+          `SELECT ss.*, s.name as subject_name, s.code as subject_code, s.subject_type
+           FROM student_subjects ss
+           JOIN subjects s ON s.id = ss.subject_id AND s.organization_id = ss.organization_id
+           WHERE ss.student_user_id = ? AND ss.organization_id = ?
+           ORDER BY s.name ASC`,
+          [studentUserId, orgId]
+        ),
+      ]);
+
+      const enrolledSubjSet = new Set(
+        studentSubjectsRows
+          .filter((ss) => !studentSessionId || !Number(ss.session_id) || Number(ss.session_id) === studentSessionId)
+          .filter((ss) => !studentClassId || !Number(ss.class_id) || Number(ss.class_id) === studentClassId)
+          .filter((ss) => String(ss.status) === 'enrolled')
+          .map((ss) => Number(ss.subject_id))
+      );
+      const hasSpecificRecords = studentSubjectsRows.some(
+        (ss) =>
+          (!studentSessionId || !Number(ss.session_id) || Number(ss.session_id) === studentSessionId) &&
+          (!studentClassId || !Number(ss.class_id) || Number(ss.class_id) === studentClassId)
+      );
+
+      const subjects = classSubjectsRows.map((cs) => ({
+        ...cs,
+        enrolled: hasSpecificRecords ? enrolledSubjSet.has(Number(cs.id)) : true,
+      }));
 
       const hideFinancials = hasRole(req.user, 'teacher') && !hasRole(req.user, 'org_owner', 'org_admin', 'academic_admin', 'accountant');
 
@@ -3200,6 +3477,9 @@ export function registerAcademicRoutes(app: Express): void {
         promotions,
         results,
         assignments,
+        subjects,
+        classSubjects: classSubjectsRows,
+        studentSubjects: studentSubjectsRows,
         payments: hideFinancials ? [] : payments,
         dues: hideFinancials ? [] : dues,
         auditHistory: canViewStudentAudit ? auditHistory : [],
@@ -3207,6 +3487,130 @@ export function registerAcademicRoutes(app: Express): void {
     } catch (err) {
       console.error('Student 360 failed:', err);
       res.status(500).json({ error: 'Failed to load student profile.' });
+    }
+  });
+
+  app.get('/api/org/students/:id/subjects', requireAuth, requireRole(STAFF_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const studentUserId = Number(req.params.id);
+      const studentProfile = await queryOne<{ class_id: number | null; session_id: number | null }>(
+        'SELECT class_id, session_id FROM student_profiles WHERE user_id = ? AND organization_id = ?',
+        [studentUserId, orgId]
+      );
+      if (!studentProfile) {
+        res.status(404).json({ error: 'Student not found.' });
+        return;
+      }
+      const classId = req.query.classId ? Number(req.query.classId) : studentProfile.class_id;
+      const sessionId = req.query.sessionId ? Number(req.query.sessionId) : studentProfile.session_id;
+
+      let classSubjects: Array<Record<string, unknown>> = [];
+      if (classId) {
+        classSubjects = await queryAll(
+          `SELECT DISTINCT s.id, s.name, s.code, s.subject_type, s.default_full_marks, s.default_pass_marks,
+                  cs.full_marks, cs.pass_marks, cs.weightage, cs.teacher_id, u.full_name as teacher_name
+           FROM class_subjects cs
+           JOIN subjects s ON s.id = cs.subject_id AND s.organization_id = cs.organization_id
+           LEFT JOIN users u ON u.id = cs.teacher_id
+           WHERE cs.class_id = ? AND cs.organization_id = ?
+           ORDER BY s.name ASC`,
+          [classId, orgId]
+        );
+      }
+
+      let studentSubjects: Array<Record<string, unknown>> = [];
+      if (sessionId && classId) {
+        studentSubjects = await queryAll(
+          `SELECT ss.*, s.name as subject_name, s.code as subject_code, s.subject_type
+           FROM student_subjects ss
+           JOIN subjects s ON s.id = ss.subject_id AND s.organization_id = ss.organization_id
+           WHERE ss.student_user_id = ? AND ss.session_id = ? AND ss.class_id = ? AND ss.organization_id = ?
+           ORDER BY s.name ASC`,
+          [studentUserId, sessionId, classId, orgId]
+        );
+      }
+
+      const enrolledIds = new Set(
+        studentSubjects
+          .filter((s) => String(s.status) === 'enrolled')
+          .map((s) => Number(s.subject_id))
+      );
+      const hasSpecificRecords = studentSubjects.length > 0;
+
+      const subjects = classSubjects.map((cs) => ({
+        ...cs,
+        enrolled: hasSpecificRecords ? enrolledIds.has(Number(cs.id)) : true,
+      }));
+
+      res.json({
+        classId,
+        sessionId,
+        classSubjects,
+        enrolledSubjectIds: hasSpecificRecords ? Array.from(enrolledIds) : classSubjects.map((cs) => Number(cs.id)),
+        subjects,
+      });
+    } catch (err) {
+      console.error('Get student subjects failed:', err);
+      res.status(500).json({ error: 'Failed to load student subjects.' });
+    }
+  });
+
+  app.put('/api/org/students/:id/subjects', requireAuth, requireRole(ACADEMIC_ROLES), async (req: AuthRequest, res: Response) => {
+    try {
+      const orgId = req.user!.organizationId!;
+      const studentUserId = Number(req.params.id);
+      const profile = await queryOne<{ class_id: number | null; session_id: number | null }>(
+        'SELECT class_id, session_id FROM student_profiles WHERE user_id = ? AND organization_id = ?',
+        [studentUserId, orgId]
+      );
+      if (!profile) {
+        res.status(404).json({ error: 'Student profile not found.' });
+        return;
+      }
+
+      const classId = req.body?.classId ? Number(req.body.classId) : profile.class_id;
+      const sessionId = req.body?.sessionId ? Number(req.body.sessionId) : profile.session_id;
+
+      if (!classId || !sessionId) {
+        res.status(400).json({ error: 'Student must have an assigned class and academic session.' });
+        return;
+      }
+
+      const subjectIds: number[] = Array.isArray(req.body?.subjectIds)
+        ? req.body.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+        : [];
+
+      // Validate subjects belong to the class
+      const validClassSubjects = await queryAll<{ subject_id: number }>(
+        'SELECT subject_id FROM class_subjects WHERE class_id = ? AND organization_id = ?',
+        [classId, orgId]
+      );
+      const allowedSubjectIds = new Set(validClassSubjects.map((r) => r.subject_id));
+
+      await withTransaction(async (tx) => {
+        await execSql(
+          'DELETE FROM student_subjects WHERE student_user_id = ? AND session_id = ? AND class_id = ? AND organization_id = ?',
+          [studentUserId, sessionId, classId, orgId],
+          tx
+        );
+
+        for (const sId of subjectIds) {
+          if (allowedSubjectIds.has(sId)) {
+            await execSql(
+              `INSERT INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, status)
+               VALUES (?, ?, ?, ?, ?, 'enrolled')`,
+              [orgId, studentUserId, sessionId, classId, sId],
+              tx
+            );
+          }
+        }
+      });
+
+      res.json({ message: 'Student subjects updated successfully.', enrolledSubjectIds: subjectIds });
+    } catch (err) {
+      console.error('Update student subjects failed:', err);
+      res.status(500).json({ error: 'Failed to update student subjects.' });
     }
   });
 
@@ -3930,6 +4334,32 @@ export function registerAcademicRoutes(app: Express): void {
               [toSessionId, targetClassId, finalSectionForRecord, finalRollForRecord, studentUserId, orgId],
               tx
             );
+
+            // Assign target class subjects under new session and class, preserving previous history
+            const targetSubjectsToAssign: number[] = Array.isArray(item.subjectIds) && item.subjectIds.length > 0
+              ? item.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+              : (Array.isArray(req.body?.toClassSubjectIds) && req.body.toClassSubjectIds.length > 0
+                  ? req.body.toClassSubjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+                  : []);
+
+            let finalTargetSubjIds = targetSubjectsToAssign;
+            if (finalTargetSubjIds.length === 0) {
+              const defaultTargetSubjs = await queryAll<{ subject_id: number }>(
+                'SELECT subject_id FROM class_subjects WHERE class_id = ? AND organization_id = ?',
+                [targetClassId, orgId],
+                tx
+              );
+              finalTargetSubjIds = defaultTargetSubjs.map((r) => r.subject_id);
+            }
+
+            for (const sId of finalTargetSubjIds) {
+              await execSql(
+                `INSERT OR IGNORE INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, status)
+                 VALUES (?, ?, ?, ?, ?, 'enrolled')`,
+                [orgId, studentUserId, toSessionId, targetClassId, sId],
+                tx
+              );
+            }
           } else if (decision === 'repeated') {
             await execSql(
               `UPDATE student_profiles

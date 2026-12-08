@@ -294,7 +294,24 @@ export interface ClassRecord {
   room: string;
   status?: 'active' | 'inactive';
   student_count?: number;
+  subject_ids?: number[];
   created_at: string;
+}
+
+export interface StudentSubjectRecord {
+  id: number;
+  organization_id: number;
+  student_user_id: number;
+  session_id: number | null;
+  class_id: number;
+  subject_id: number;
+  subject_name?: string;
+  subject_code?: string;
+  subject_type?: string;
+  default_full_marks?: number;
+  default_pass_marks?: number;
+  status: 'active' | 'dropped' | 'completed';
+  created_at?: string;
 }
 
 export type AttendanceStatus = 'present' | 'absent';

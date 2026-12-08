@@ -156,13 +156,17 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   const [userClassFilter, setUserClassFilter] = useState('all');
   const [userSectionFilter, setUserSectionFilter] = useState('all');
 
-  // Session modal
+  // Session modal & delete
   const [sessionModalOpen, setSessionModalOpen] = useState(false);
+  const [editingSession, setEditingSession] = useState<AcademicSessionRecord | null>(null);
+  const [deleteSessionTarget, setDeleteSessionTarget] = useState<AcademicSessionRecord | null>(null);
+  const [sessionDeleteError, setSessionDeleteError] = useState<{ message: string; canArchive: boolean } | null>(null);
   const [sessionForm, setSessionForm] = useState({ name: '', startDate: '', endDate: '', status: 'planned' });
 
   // Class modal
   const [classModalOpen, setClassModalOpen] = useState(false);
   const [editingClass, setEditingClass] = useState<ClassRecord | null>(null);
+  const [classSubjectSearch, setClassSubjectSearch] = useState('');
   const [classForm, setClassForm] = useState({
     name: '',
     code: '',
@@ -173,6 +177,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
     schedule: '',
     room: '',
     status: 'active' as 'active' | 'inactive',
+    subjectIds: [] as number[],
   });
 
   // Section modal & delete
@@ -334,17 +339,70 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   // -------------------------------------------------------------------------
   const handleSaveSession = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (sessionForm.startDate && sessionForm.endDate && sessionForm.startDate > sessionForm.endDate) {
+      addToast('error', 'Invalid dates', 'Start date must be before or equal to end date.');
+      return;
+    }
     setSaving(true);
     try {
-      await apiFetch('/api/org/sessions', {
-        method: 'POST',
-        body: JSON.stringify(sessionForm),
-      });
-      addToast('success', 'Session created', `${sessionForm.name} added.`);
+      if (editingSession) {
+        await apiFetch(`/api/org/sessions/${editingSession.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(sessionForm),
+        });
+        addToast('success', 'Session updated', `Academic session "${sessionForm.name}" updated successfully.`);
+      } else {
+        await apiFetch('/api/org/sessions', {
+          method: 'POST',
+          body: JSON.stringify(sessionForm),
+        });
+        addToast('success', 'Session created', `${sessionForm.name} added.`);
+      }
       setSessionModalOpen(false);
+      setEditingSession(null);
       await loadData();
     } catch (err) {
       addToast('error', 'Failed', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteSession = async (session: AcademicSessionRecord) => {
+    setSaving(true);
+    setSessionDeleteError(null);
+    try {
+      await apiFetch(`/api/org/sessions/${session.id}`, { method: 'DELETE' });
+      addToast('success', 'Session deleted', `Academic session "${session.name}" has been deleted.`);
+      setDeleteSessionTarget(null);
+      await loadData();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setSessionDeleteError({
+          message: err.message,
+          canArchive: true,
+        });
+      } else {
+        addToast('error', 'Delete failed', err instanceof ApiError ? err.message : 'Failed to delete academic session.');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleArchiveSession = async (session: AcademicSessionRecord) => {
+    setSaving(true);
+    try {
+      await apiFetch(`/api/org/sessions/${session.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: 'closed' }),
+      });
+      addToast('success', 'Session archived', `Academic session "${session.name}" has been closed/archived.`);
+      setDeleteSessionTarget(null);
+      setSessionDeleteError(null);
+      await loadData();
+    } catch (err) {
+      addToast('error', 'Archive failed', err instanceof ApiError ? err.message : undefined);
     } finally {
       setSaving(false);
     }
@@ -377,6 +435,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         schedule: classForm.schedule,
         room: classForm.room,
         status: classForm.status,
+        subjectIds: classForm.subjectIds,
       };
       if (editingClass) {
         await apiFetch(`/api/org/classes/${editingClass.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
@@ -1230,6 +1289,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
               <button
                 type="button"
                 onClick={() => {
+                  setEditingSession(null);
                   setSessionForm({ name: `${new Date().getFullYear() + 1}`, startDate: '', endDate: '', status: 'planned' });
                   setSessionModalOpen(true);
                 }}
@@ -1243,13 +1303,47 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
             {sessions.map((s) => (
-              <div key={s.id} className="bg-white border border-slate-200 rounded-lg p-5 space-y-3">
+              <div key={s.id} className="bg-white border border-slate-200 rounded-lg p-5 space-y-3 shadow-xs hover:shadow-sm transition-shadow">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Calendar className="w-4 h-4 text-blue-700" />
+                    <Calendar className="w-4 h-4 text-blue-700 shrink-0" />
                     <h3 className="text-base font-semibold text-slate-900">{s.name}</h3>
                   </div>
-                  <StatusText status={s.status} />
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <StatusText status={s.status} />
+                    {canManageAcademic && (
+                      <div className="flex items-center gap-0.5 ml-1">
+                        <button
+                          type="button"
+                          title="Edit Session"
+                          onClick={() => {
+                            setEditingSession(s);
+                            setSessionForm({
+                              name: s.name,
+                              startDate: s.start_date || '',
+                              endDate: s.end_date || '',
+                              status: s.status,
+                            });
+                            setSessionModalOpen(true);
+                          }}
+                          className="p-1 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded transition-colors cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Delete Session"
+                          onClick={() => {
+                            setDeleteSessionTarget(s);
+                            setSessionDeleteError(null);
+                          }}
+                          className="p-1 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="text-xs text-slate-600 space-y-1 tabular-nums">
                   <p>Period: {s.start_date} → {s.end_date}</p>
@@ -1324,6 +1418,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                       schedule: '',
                       room: '',
                       status: 'active',
+                      subjectIds: [],
                     });
                     setClassModalOpen(true);
                   }}
@@ -1413,6 +1508,9 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                         type="button"
                         onClick={() => {
                           setEditingClass(c);
+                          const assignedIds = (c.subject_ids && c.subject_ids.length > 0)
+                            ? c.subject_ids
+                            : assignments.filter((a) => a.class_id === c.id).map((a) => a.subject_id);
                           setClassForm({
                             name: c.name,
                             code: c.code,
@@ -1423,6 +1521,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                             schedule: c.schedule || '',
                             room: c.room || '',
                             status: c.status === 'inactive' ? 'inactive' : 'active',
+                            subjectIds: Array.from(new Set(assignedIds)),
                           });
                           setClassModalOpen(true);
                         }}
@@ -2531,7 +2630,15 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       {renderSectionBody()}
 
       {/* Session Modal */}
-      <Modal open={sessionModalOpen} onClose={() => setSessionModalOpen(false)} title="Create Academic Session" maxWidth="sm">
+      <Modal
+        open={sessionModalOpen}
+        onClose={() => {
+          setSessionModalOpen(false);
+          setEditingSession(null);
+        }}
+        title={editingSession ? 'Edit Academic Session' : 'Create Academic Session'}
+        maxWidth="sm"
+      >
         <form onSubmit={handleSaveSession} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">Session Name (e.g., 2026 or 2026-2027)</label>
@@ -2566,7 +2673,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
             </div>
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-700 mb-1">Initial Status</label>
+            <label className="block text-xs font-medium text-slate-700 mb-1">Status</label>
             <select
               value={sessionForm.status || 'planned'}
               onChange={(e) => setSessionForm({ ...sessionForm, status: e.target.value })}
@@ -2574,25 +2681,105 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
             >
               <option value="planned">Planned</option>
               <option value="active">Active</option>
+              <option value="closed">Closed / Archived</option>
             </select>
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={() => setSessionModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
+              onClick={() => {
+                setSessionModalOpen(false);
+                setEditingSession(null);
+              }}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
             >
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md">
-              {saving ? 'Saving...' : 'Create Session'}
+            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md cursor-pointer">
+              {saving ? 'Saving...' : editingSession ? 'Update Session' : 'Create Session'}
             </button>
           </div>
         </form>
       </Modal>
 
+      {/* Delete Academic Session Confirmation Modal */}
+      {deleteSessionTarget && (
+        <Modal
+          open={Boolean(deleteSessionTarget)}
+          onClose={() => {
+            setDeleteSessionTarget(null);
+            setSessionDeleteError(null);
+          }}
+          title="Delete Academic Session"
+          maxWidth="md"
+        >
+          <div className="space-y-4">
+            <p className="text-sm text-slate-700">
+              Are you sure you want to delete the academic session{' '}
+              <strong className="text-slate-900 font-semibold">&quot;{deleteSessionTarget.name}&quot;</strong>?
+            </p>
+
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-md text-xs space-y-1 text-slate-600">
+              <p>
+                <span className="font-medium text-slate-700">Period:</span> {deleteSessionTarget.start_date} →{' '}
+                {deleteSessionTarget.end_date}
+              </p>
+              <p>
+                <span className="font-medium text-slate-700">Recorded Enrollments:</span>{' '}
+                {deleteSessionTarget.enrollment_count ?? 0}
+              </p>
+              <p>
+                <span className="font-medium text-slate-700">Current Status:</span>{' '}
+                <span className="capitalize">{deleteSessionTarget.status}</span>
+              </p>
+            </div>
+
+            {sessionDeleteError && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-md space-y-2">
+                <div className="text-xs text-amber-900 leading-relaxed font-medium">
+                  {sessionDeleteError.message}
+                </div>
+                {sessionDeleteError.canArchive && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => handleArchiveSession(deleteSessionTarget)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 rounded-md cursor-pointer"
+                    >
+                      <span>Close / Archive Academic Session Instead</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDeleteSessionTarget(null);
+                  setSessionDeleteError(null);
+                }}
+                className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => handleDeleteSession(deleteSessionTarget)}
+                className="px-4 py-2 text-xs font-medium text-white bg-rose-700 hover:bg-rose-800 rounded-md cursor-pointer"
+              >
+                {saving ? 'Deleting...' : 'Confirm Delete Session'}
+              </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
       {/* Class Create / Edit Modal */}
-      <Modal open={classModalOpen} onClose={() => setClassModalOpen(false)} title={editingClass ? 'Edit Class' : 'Create Class'}>
+      <Modal open={classModalOpen} onClose={() => setClassModalOpen(false)} title={editingClass ? 'Edit Class' : 'Create Class'} maxWidth="lg">
         <form onSubmit={handleSaveClass} className="space-y-4">
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
@@ -2704,15 +2891,120 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
               </select>
             </div>
           </div>
+
+          {/* Class Subjects Assignment Section */}
+          <div className="border-t border-slate-200 pt-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-900">
+                  Assigned Subjects ({classForm.subjectIds.length} of {subjects.length} selected)
+                </label>
+                <p className="text-[11px] text-slate-500">
+                  Select all institution subjects taught in this class. These subjects will be available for student enrollment, mark entry, and examination grading.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setClassForm({ ...classForm, subjectIds: subjects.map((s) => s.id) })}
+                  className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded cursor-pointer"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClassForm({ ...classForm, subjectIds: [] })}
+                  className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded cursor-pointer"
+                >
+                  Clear All
+                </button>
+              </div>
+            </div>
+
+            {subjects.length > 6 && (
+              <input
+                type="text"
+                placeholder="Search subjects by name or code..."
+                value={classSubjectSearch}
+                onChange={(e) => setClassSubjectSearch(e.target.value)}
+                className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+              />
+            )}
+
+            {subjects.length === 0 ? (
+              <div className="text-center py-6 px-3 bg-slate-50 border border-dashed border-slate-200 rounded-md text-xs text-slate-500">
+                No subjects created yet for your institution. Create subjects in Subject Management first to assign them here.
+              </div>
+            ) : (
+              <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-md divide-y divide-slate-100 bg-white">
+                {subjects
+                  .filter((s) => {
+                    if (!classSubjectSearch.trim()) return true;
+                    const q = classSubjectSearch.toLowerCase();
+                    return s.name.toLowerCase().includes(q) || s.code.toLowerCase().includes(q);
+                  })
+                  .map((sub) => {
+                    const isChecked = classForm.subjectIds.includes(sub.id);
+                    return (
+                      <label
+                        key={sub.id}
+                        className={`flex items-center justify-between p-2.5 hover:bg-slate-50 cursor-pointer transition-colors ${
+                          isChecked ? 'bg-blue-50/40' : ''
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                setClassForm({
+                                  ...classForm,
+                                  subjectIds: [...classForm.subjectIds, sub.id],
+                                });
+                              } else {
+                                setClassForm({
+                                  ...classForm,
+                                  subjectIds: classForm.subjectIds.filter((id) => id !== sub.id),
+                                });
+                              }
+                            }}
+                            className="w-4 h-4 rounded text-blue-600 border-slate-300 focus:ring-blue-500 cursor-pointer shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <span className="text-xs font-medium text-slate-900 block truncate">{sub.name}</span>
+                            <span className="text-[11px] text-slate-500 font-mono">
+                              {sub.code} · {sub.subject_type || 'compulsory'} · {sub.default_full_marks ?? 100} marks (Pass: {sub.default_pass_marks ?? 33})
+                            </span>
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[10px] font-medium uppercase px-2 py-0.5 rounded shrink-0 ml-2 ${
+                            sub.subject_type === 'elective'
+                              ? 'bg-purple-100 text-purple-700'
+                              : sub.subject_type === 'optional'
+                                ? 'bg-amber-100 text-amber-700'
+                                : 'bg-blue-100 text-blue-700'
+                          }`}
+                        >
+                          {sub.subject_type || 'compulsory'}
+                        </span>
+                      </label>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setClassModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
             >
               Cancel
             </button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md">
+            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md cursor-pointer">
               {saving ? 'Saving...' : editingClass ? 'Update Class' : 'Save Class'}
             </button>
           </div>
