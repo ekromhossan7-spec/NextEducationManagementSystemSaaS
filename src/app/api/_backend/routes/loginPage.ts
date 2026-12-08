@@ -10,6 +10,7 @@ import {
   type AuthRequest,
 } from '../auth';
 import { sanitizeHexColor, sanitizeText } from '../helpers';
+import { uploadImageToR2 } from '../r2Storage';
 
 const ALLOWED_ICON_NAMES = new Set([
   'shield-check',
@@ -208,7 +209,7 @@ function sanitizeCssDimension(val: unknown, fallback: string): string {
   return fallback;
 }
 
-function sanitizeLoginConfigPayload(raw: unknown) {
+async function sanitizeLoginConfigPayload(raw: unknown) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Invalid login page configuration payload.');
   }
@@ -265,9 +266,15 @@ function sanitizeLoginConfigPayload(raw: unknown) {
       ? obj.imageFit
       : 'contain';
 
-  const logoUrl = sanitizeImageAsset(obj.logoUrl, 'logo');
-  const customImageUrl = sanitizeImageAsset(obj.customImageUrl, 'illustration');
-  const faviconUrl = sanitizeImageAsset(obj.faviconUrl, 'favicon');
+  const rawLogo = sanitizeImageAsset(obj.logoUrl, 'logo');
+  const rawIllustration = sanitizeImageAsset(obj.customImageUrl, 'illustration');
+  const rawFavicon = sanitizeImageAsset(obj.faviconUrl, 'favicon');
+
+  const [logoUrl, customImageUrl, faviconUrl] = await Promise.all([
+    rawLogo ? uploadImageToR2(rawLogo, 'login-logos') : Promise.resolve(''),
+    rawIllustration ? uploadImageToR2(rawIllustration, 'login-illustrations') : Promise.resolve(''),
+    rawFavicon ? uploadImageToR2(rawFavicon, 'login-favicons') : Promise.resolve(''),
+  ]);
 
   const rawColors =
     obj.colors && typeof obj.colors === 'object' && !Array.isArray(obj.colors)
@@ -441,7 +448,7 @@ export function registerLoginPageRoutes(app: Express): void {
     requireRole(['super_admin']),
     async (req: AuthRequest, res: Response) => {
       try {
-        const cleaned = sanitizeLoginConfigPayload(req.body?.config ?? req.body);
+        const cleaned = await sanitizeLoginConfigPayload(req.body?.config ?? req.body);
         const serialized = JSON.stringify(cleaned);
 
         await execSql(

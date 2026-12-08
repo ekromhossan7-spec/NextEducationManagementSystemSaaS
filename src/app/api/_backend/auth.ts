@@ -178,6 +178,8 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
     is_deleted: number;
     email_verified: number;
     pending_email: string | null;
+    persistent_role: string | null;
+    persistent_roles_json: string | null;
     org_name: string | null;
     org_code: string | null;
     org_status: string | null;
@@ -196,6 +198,8 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
        COALESCE(u.is_deleted, 0) as is_deleted,
        u.email_verified,
        u.pending_email,
+       COALESCE(u.persistent_role, '') as persistent_role,
+       COALESCE(u.persistent_roles_json, '[]') as persistent_roles_json,
        o.name as org_name,
        o.code as org_code,
        o.status as org_status,
@@ -225,7 +229,45 @@ export async function loadUserById(userId: number): Promise<AuthenticatedUser | 
     ),
   ]);
 
-  const roles = roleRows.map((r) => r.name);
+  let roles = roleRows.map((r) => r.name);
+  if (roles.length === 0) {
+    const recovered: RoleName[] = [];
+    if (userRow.persistent_roles_json) {
+      try {
+        const parsed = JSON.parse(userRow.persistent_roles_json);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string' && ALL_ROLES.includes(item as RoleName) && !recovered.includes(item as RoleName)) {
+              recovered.push(item as RoleName);
+            }
+          }
+        }
+      } catch {
+        // ignore invalid JSON
+      }
+    }
+    if (
+      userRow.persistent_role &&
+      ALL_ROLES.includes(userRow.persistent_role as RoleName) &&
+      !recovered.includes(userRow.persistent_role as RoleName)
+    ) {
+      recovered.push(userRow.persistent_role as RoleName);
+    }
+    if (recovered.length > 0) {
+      roles = recovered;
+      try {
+        for (const rName of recovered) {
+          await execSql(
+            `INSERT OR IGNORE INTO user_roles (user_id, role_id)
+             SELECT ?, r.id FROM roles r WHERE r.name = ?`,
+            [userId, rName]
+          );
+        }
+      } catch {
+        // non-blocking self-heal
+      }
+    }
+  }
   const primaryRole = (ALL_ROLES.find((r) => roles.includes(r)) || 'unassigned') as RoleName;
   const canCustomizeUi =
     roles.includes('super_admin') ||

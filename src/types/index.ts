@@ -161,6 +161,12 @@ export interface PlatformUserRecord {
   class_name?: string | null;
   class_code?: string | null;
   section_name?: string | null;
+  current_class_id?: number | null;
+  current_section_id?: number | null;
+  current_session_id?: number | null;
+  current_roll_number?: string;
+  current_academic_status?: string;
+  enrollment_status?: string;
   group_name?: string;
   shift_name?: string;
   academic_status?: 'active' | 'inactive' | 'transferred' | 'graduated' | 'promoted' | 'repeated' | 'withdrawn' | string;
@@ -227,7 +233,8 @@ export interface StudentDashboardStats {
   maleStudents: number;
   femaleStudents: number;
   transferredStudents: number;
-  graduatedStudents: number;
+  totalGuardians: number;
+  graduatedStudents?: number;
   pendingAdmissions: number;
 }
 
@@ -422,6 +429,8 @@ export interface ResultRecord {
   student_code: string;
   admission_number?: string;
   roll_number: string;
+  generated_roll_number?: string;
+  previous_roll_number?: string;
   class_id: number;
   class_name: string;
   section_id?: number | null;
@@ -518,6 +527,8 @@ export interface TabulationStudentRow {
   student_code: string;
   admission_number?: string;
   roll_number: string;
+  generated_roll_number?: string;
+  previous_roll_number?: string;
   section_id: number | null;
   section_name: string | null;
   total_obtained: number;
@@ -704,6 +715,9 @@ export interface PromotionCandidateRecord {
   passFail: string;
   failedSubjectCount: number;
   resultStatus: string;
+  merit_rank?: number | null;
+  generated_roll_number?: string;
+  suggested_roll_number?: string;
   eligible: boolean;
   eligibilityReason: string;
   suggestedDecision: 'promoted' | 'repeated' | 'graduated' | 'transferred' | 'withdrawn';

@@ -42,6 +42,9 @@ export function sanitizeLogoUrl(value: unknown): string {
   if (trimmed.length > 900_000) {
     throw new Error('Logo image exceeds maximum allowed size (650 KB).');
   }
+  if (/^\/api\/storage\/[A-Za-z0-9._\-\/]+$/.test(trimmed)) {
+    return trimmed.slice(0, 500);
+  }
   if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed;
   }
@@ -62,6 +65,9 @@ export function sanitizeAttachmentUrl(value: unknown): string {
   if (!trimmed) return '';
   if (trimmed.length > 900_000) {
     throw new Error('Attachment exceeds maximum allowed size (650 KB).');
+  }
+  if (/^\/api\/storage\/[A-Za-z0-9._\-\/]+$/.test(trimmed)) {
+    return trimmed.slice(0, 500);
   }
   if (/^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed;
@@ -172,6 +178,40 @@ export async function checkOrgUserLimit(orgId: number): Promise<{ allowed: boole
   return { allowed: true };
 }
 
+const ROLE_PRIORITY_ORDER: RoleName[] = [
+  'super_admin',
+  'org_owner',
+  'org_admin',
+  'academic_admin',
+  'accountant',
+  'teacher',
+  'guardian',
+  'student',
+];
+
+export async function syncUserPersistentRoles(userId: number, executor?: SqlExecutor): Promise<RoleName[]> {
+  const rows = await queryAll<{ name: RoleName }>(
+    `SELECT r.name
+     FROM user_roles ur
+     JOIN roles r ON r.id = ur.role_id
+     WHERE ur.user_id = ?`,
+    [userId],
+    executor
+  );
+  const rawSet = new Set(rows.map((r) => r.name));
+  const ordered = ROLE_PRIORITY_ORDER.filter((r) => rawSet.has(r));
+  await execSql(
+    `UPDATE users
+     SET persistent_role = ?,
+         persistent_roles_json = ?,
+         role_updated_at = datetime('now')
+     WHERE id = ?`,
+    [ordered[0] || '', JSON.stringify(ordered), userId],
+    executor
+  );
+  return ordered;
+}
+
 export async function setUserRole(userId: number, roleName: RoleName, executor?: SqlExecutor): Promise<void> {
   const roleRow = await queryOne<{ id: number }>('SELECT id FROM roles WHERE name = ?', [roleName], executor);
   if (!roleRow) {
@@ -179,6 +219,7 @@ export async function setUserRole(userId: number, roleName: RoleName, executor?:
   }
   await execSql('DELETE FROM user_roles WHERE user_id = ?', [userId], executor);
   await execSql('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [userId, roleRow.id], executor);
+  await syncUserPersistentRoles(userId, executor);
 }
 
 export async function addUserRole(userId: number, roleName: RoleName, executor?: SqlExecutor): Promise<boolean> {
@@ -191,8 +232,12 @@ export async function addUserRole(userId: number, roleName: RoleName, executor?:
     [userId, roleRow.id],
     executor
   );
-  if (existing) return false;
+  if (existing) {
+    await syncUserPersistentRoles(userId, executor);
+    return false;
+  }
   await execSql('INSERT INTO user_roles (user_id, role_id) VALUES (?, ?)', [userId, roleRow.id], executor);
+  await syncUserPersistentRoles(userId, executor);
   return true;
 }
 
@@ -210,9 +255,11 @@ export async function removeUserRoles(
       [userId, ...roleNames],
       executor
     );
+    await syncUserPersistentRoles(userId, executor);
     return res.rowsAffected;
   }
   const res = await execSql('DELETE FROM user_roles WHERE user_id = ?', [userId], executor);
+  await syncUserPersistentRoles(userId, executor);
   return res.rowsAffected;
 }
 

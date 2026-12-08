@@ -10,10 +10,13 @@ import {
   FileCheck2,
   FileText,
   Globe,
+  Hash,
   Laptop,
   Pencil,
   Plus,
   Printer,
+  RefreshCw,
+  Save,
   Settings2,
   Trash2,
   Upload,
@@ -30,6 +33,7 @@ import { downloadStudentMarksheetPdf } from '../../lib/pdf';
 import type {
   AcademicSessionRecord,
   ClassRecord,
+  ClassSubjectRecord,
   ExaminationRecord,
   OrganizationRecord,
   PromotionRules,
@@ -107,6 +111,22 @@ interface RevisionRecord {
   created_at: string;
 }
 
+interface GeneratedRollEntry {
+  student_user_id: number;
+  student_name: string;
+  student_code: string;
+  section_name: string | null;
+  previous_roll_number: string;
+  generated_roll_number: string;
+  merit_rank: number | null;
+  total_obtained: number;
+  total_full: number;
+  percentage: number;
+  gpa: number;
+  grade: string;
+  pass_fail: string;
+}
+
 export function ExaminationModule({ initialView = 'exams' }: ExaminationModuleProps) {
   const { user, addToast } = useAuth();
   const { t } = useUiConfig();
@@ -120,6 +140,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   const [classes, setClasses] = useState<ClassRecord[]>([]);
   const [sections, setSections] = useState<SectionRecord[]>([]);
   const [subjects, setSubjects] = useState<SubjectRecord[]>([]);
+  const [subjectAssignments, setSubjectAssignments] = useState<ClassSubjectRecord[]>([]);
   const [exams, setExams] = useState<ExaminationRecord[]>([]);
   const [results, setResults] = useState<ResultRecord[]>([]);
   const [revisions, setRevisions] = useState<RevisionRecord[]>([]);
@@ -236,6 +257,24 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     reason: '',
   });
 
+  // Post-publication roll number generation & editable review state
+  const [rollModalOpen, setRollModalOpen] = useState(false);
+  const [rollModalExam, setRollModalExam] = useState<{
+    id: number;
+    name: string;
+    class_name?: string;
+    session_name?: string;
+  } | null>(null);
+  const [rollModalRows, setRollModalRows] = useState<GeneratedRollEntry[]>([]);
+  const [rollModalLoading, setRollModalLoading] = useState(false);
+  const [rollModalSaving, setRollModalSaving] = useState(false);
+  const [rollStartNumber, setRollStartNumber] = useState('1');
+  const [applyRollsToProfiles, setApplyRollsToProfiles] = useState(true);
+
+  // Inline editable roll numbers on Results view (keyed by `${examination_id}:${student_user_id}`)
+  const [inlineRollDrafts, setInlineRollDrafts] = useState<Record<string, string>>({});
+  const [savingInlineRolls, setSavingInlineRolls] = useState(false);
+
   const canAdminExam = Boolean(
     user?.roles?.some((r) => ['org_owner', 'org_admin', 'academic_admin'].includes(r)) ||
       ['org_owner', 'org_admin', 'academic_admin'].includes(user?.primaryRole || '')
@@ -252,7 +291,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
         apiFetch<{ sessions: AcademicSessionRecord[] }>('/api/org/sessions'),
         apiFetch<{ classes: ClassRecord[] }>('/api/org/classes'),
         apiFetch<{ sections: SectionRecord[] }>('/api/org/sections'),
-        apiFetch<{ subjects: SubjectRecord[] }>('/api/org/subjects'),
+        apiFetch<{ subjects: SubjectRecord[]; assignments?: ClassSubjectRecord[] }>('/api/org/subjects'),
         apiFetch<{ examinations: ExaminationRecord[] }>('/api/org/examinations'),
         apiFetch<{
           organization?: OrganizationRecord;
@@ -270,6 +309,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
       setClasses(clsRes.classes || []);
       setSections(secRes.sections || []);
       setSubjects(subjRes.subjects || []);
+      setSubjectAssignments(subjRes.assignments || []);
       setExams(exRes.examinations || []);
       setResults(resData.results || []);
       setRevisions(resData.revisions || []);
@@ -280,10 +320,14 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
         setRulesDraft(settingsRes.settings.promotionRules);
       }
 
-      if (!marksExamId && exRes.examinations?.[0]) {
-        setMarksExamId(String(exRes.examinations[0].id));
-        if (exRes.examinations[0].subjects?.[0]) {
-          setMarksSubjectId(String(exRes.examinations[0].subjects[0].subject_id));
+      if (!marksExamId && exRes.examinations?.length) {
+        const firstEligible =
+          exRes.examinations.find((ex) => (ex.subjects || []).length > 0) || exRes.examinations[0];
+        if (firstEligible) {
+          setMarksExamId(String(firstEligible.id));
+          if (firstEligible.subjects?.[0]) {
+            setMarksSubjectId(String(firstEligible.subjects[0].subject_id));
+          }
         }
       }
     } catch (err) {
@@ -588,15 +632,110 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     }
   };
 
+  const openRollNumberModal = useCallback(
+    async (examId: number) => {
+      setRollModalOpen(true);
+      setRollModalLoading(true);
+      try {
+        const data = await apiFetch<{
+          exam: { id: number; name: string; class_name?: string; session_name?: string };
+          students: GeneratedRollEntry[];
+        }>(`/api/org/examinations/${examId}/roll-numbers`);
+        setRollModalExam(data.exam);
+        setRollModalRows(data.students || []);
+      } catch (err) {
+        addToast('error', 'Failed to load roll numbers', err instanceof ApiError ? err.message : undefined);
+        setRollModalOpen(false);
+      } finally {
+        setRollModalLoading(false);
+      }
+    },
+    [addToast]
+  );
+
+  const handleAutoGenerateModalRolls = () => {
+    const startVal = Math.max(1, parseInt(rollStartNumber, 10) || 1);
+    let counter = startVal;
+    setRollModalRows((prev) =>
+      prev.map((row) => {
+        if (row.pass_fail === 'Pass') {
+          const assigned = String(counter);
+          counter++;
+          return { ...row, generated_roll_number: assigned };
+        }
+        return row;
+      })
+    );
+  };
+
+  const handleSaveModalRolls = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rollModalExam) return;
+    setRollModalSaving(true);
+    try {
+      const res = await apiFetch<{ message: string }>(`/api/org/examinations/${rollModalExam.id}/roll-numbers`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          applyToStudentProfiles: applyRollsToProfiles,
+          entries: rollModalRows.map((r) => ({
+            studentUserId: r.student_user_id,
+            rollNumber: r.generated_roll_number.trim(),
+          })),
+        }),
+      });
+      addToast('success', 'Roll numbers saved', res.message);
+      setRollModalOpen(false);
+      setInlineRollDrafts({});
+      await loadBase();
+    } catch (err) {
+      addToast('error', 'Failed to save roll numbers', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setRollModalSaving(false);
+    }
+  };
+
+  const handleSaveInlineResultRolls = async () => {
+    const dirtyEntries = Object.entries(inlineRollDrafts);
+    if (dirtyEntries.length === 0) return;
+    setSavingInlineRolls(true);
+    try {
+      const byExam = new Map<number, Array<{ studentUserId: number; rollNumber: string }>>();
+      for (const [key, rollNumber] of dirtyEntries) {
+        const [examIdStr, studentIdStr] = key.split(':');
+        const eid = Number(examIdStr);
+        const sid = Number(studentIdStr);
+        if (!eid || !sid) continue;
+        if (!byExam.has(eid)) byExam.set(eid, []);
+        byExam.get(eid)!.push({ studentUserId: sid, rollNumber: rollNumber.trim() });
+      }
+      for (const [eid, entries] of byExam.entries()) {
+        await apiFetch<{ message: string }>(`/api/org/examinations/${eid}/roll-numbers`, {
+          method: 'PUT',
+          body: JSON.stringify({ applyToStudentProfiles: true, entries }),
+        });
+      }
+      addToast('success', 'Roll numbers updated', 'Saved edited student roll numbers.');
+      setInlineRollDrafts({});
+      await loadBase();
+    } catch (err) {
+      addToast('error', 'Failed to save roll numbers', err instanceof ApiError ? err.message : undefined);
+    } finally {
+      setSavingInlineRolls(false);
+    }
+  };
+
   const handleWorkflow = async (examId: number, stage: string) => {
     setSaving(true);
     try {
-      const res = await apiFetch<{ message: string }>(`/api/org/examinations/${examId}/workflow`, {
+      const res = await apiFetch<{ message: string; published?: boolean }>(`/api/org/examinations/${examId}/workflow`, {
         method: 'POST',
         body: JSON.stringify({ stage }),
       });
       addToast('success', 'Workflow updated', res.message);
       await loadBase();
+      if (stage === 'published') {
+        await openRollNumberModal(examId);
+      }
     } catch (err) {
       addToast('error', 'Workflow failed', err instanceof ApiError ? err.message : undefined);
     } finally {
@@ -669,7 +808,76 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     }
   };
 
-  const selectedMarksExam = exams.find((e) => String(e.id) === marksExamId);
+  const getAssignedSubjectsForExam = useCallback(
+    (exam: ExaminationRecord | undefined, sectionIdFilter?: string) => {
+      if (!exam) return [];
+      const examSubjects = exam.subjects || [];
+      if (canAdminExam) return examSubjects;
+      if (!user?.id) return [];
+
+      const effectiveSecId = sectionIdFilter
+        ? Number(sectionIdFilter)
+        : exam.section_id
+          ? Number(exam.section_id)
+          : null;
+
+      return examSubjects.filter((sub) =>
+        subjectAssignments.some(
+          (a) =>
+            Number(a.teacher_id) === Number(user.id) &&
+            Number(a.class_id) === Number(exam.class_id) &&
+            Number(a.subject_id) === Number(sub.subject_id) &&
+            (!a.session_id || Number(a.session_id) === Number(exam.session_id)) &&
+            (!effectiveSecId || !a.section_id || Number(a.section_id) === effectiveSecId)
+        )
+      );
+    },
+    [canAdminExam, subjectAssignments, user?.id]
+  );
+
+  const markEntryExams = canAdminExam
+    ? exams
+    : exams.filter((ex) => getAssignedSubjectsForExam(ex).length > 0);
+  const selectedMarksExam =
+    markEntryExams.find((e) => String(e.id) === marksExamId) ||
+    (canAdminExam ? exams.find((e) => String(e.id) === marksExamId) : undefined);
+  const markEntrySubjects = getAssignedSubjectsForExam(selectedMarksExam, marksSectionId);
+  const markEntryClasses = canAdminExam
+    ? classes
+    : classes.filter((c) => markEntryExams.some((ex) => String(ex.class_id) === String(c.id)));
+
+  useEffect(() => {
+    if (view !== 'marks' || loading) return;
+
+    if (markEntryExams.length === 0) {
+      if (marksExamId) setMarksExamId('');
+      if (marksSubjectId) setMarksSubjectId('');
+      return;
+    }
+
+    if (!marksExamId || !markEntryExams.some((e) => String(e.id) === marksExamId)) {
+      const nextExam = markEntryExams[0];
+      const nextSubjects = getAssignedSubjectsForExam(nextExam);
+      setMarksExamId(String(nextExam.id));
+      setMarksSubjectId(nextSubjects[0] ? String(nextSubjects[0].subject_id) : '');
+      return;
+    }
+
+    if (markEntrySubjects.length === 0) {
+      if (marksSubjectId) setMarksSubjectId('');
+    } else if (!marksSubjectId || !markEntrySubjects.some((s) => String(s.subject_id) === marksSubjectId)) {
+      setMarksSubjectId(String(markEntrySubjects[0].subject_id));
+    }
+  }, [
+    view,
+    loading,
+    markEntryExams,
+    markEntrySubjects,
+    marksExamId,
+    marksSubjectId,
+    getAssignedSubjectsForExam,
+  ]);
+
   const marksClassSections = sections.filter((s) =>
     selectedMarksExam ? String(s.class_id) === String(selectedMarksExam.class_id) : false
   );
@@ -854,6 +1062,17 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                           </button>
                         )}
 
+                        {canAdminExam && ex.approval_status === 'published' && (
+                          <button
+                            type="button"
+                            onClick={() => openRollNumberModal(ex.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded cursor-pointer"
+                          >
+                            <Hash className="w-3.5 h-3.5" />
+                            <span>Edit Roll Numbers</span>
+                          </button>
+                        )}
+
                         {canAdminExam && ex.approval_status !== 'published' && (
                           <>
                             <button
@@ -883,17 +1102,21 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                           </>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMarksExamId(String(ex.id));
-                            setMarksSubjectId(ex.subjects?.[0] ? String(ex.subjects[0].subject_id) : '');
-                            setView('marks');
-                          }}
-                          className="px-2.5 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 hover:bg-blue-50 rounded cursor-pointer"
-                        >
-                          Enter Marks
-                        </button>
+                        {(canAdminExam || getAssignedSubjectsForExam(ex).length > 0) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const allowed = getAssignedSubjectsForExam(ex);
+                              setMarksExamId(String(ex.id));
+                              setMarksSectionId('');
+                              setMarksSubjectId(allowed[0] ? String(allowed[0].subject_id) : '');
+                              setView('marks');
+                            }}
+                            className="px-2.5 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 hover:bg-blue-50 rounded cursor-pointer"
+                          >
+                            Enter Marks
+                          </button>
+                        )}
                       </div>
                     </div>
 
@@ -992,13 +1215,14 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                       const nextId = e.target.value;
                       setMarksExamId(nextId);
                       setMarksSectionId('');
-                      const found = exams.find((x) => String(x.id) === nextId);
-                      setMarksSubjectId(found?.subjects?.[0] ? String(found.subjects[0].subject_id) : '');
+                      const found = markEntryExams.find((x) => String(x.id) === nextId);
+                      const allowed = getAssignedSubjectsForExam(found);
+                      setMarksSubjectId(allowed[0] ? String(allowed[0].subject_id) : '');
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">Select examination</option>
-                    {exams.map((ex) => (
+                    {markEntryExams.map((ex) => (
                       <option key={ex.id} value={String(ex.id)}>
                         {ex.name} — {ex.class_name} ({(ex.delivery_mode || 'offline').toUpperCase()} · {ex.approval_status})
                       </option>
@@ -1025,8 +1249,10 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                     onChange={(e) => setMarksSubjectId(e.target.value)}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
-                    <option value="">Select subject</option>
-                    {(selectedMarksExam?.subjects || []).map((sub) => (
+                    <option value="">
+                      {markEntrySubjects.length === 0 ? 'No assigned subjects' : 'Select subject'}
+                    </option>
+                    {markEntrySubjects.map((sub) => (
                       <option key={sub.subject_id} value={String(sub.subject_id)}>
                         {sub.subject_name} (Full: {sub.full_marks}, Pass: {sub.pass_marks}
                         {sub.has_practical ? `, Th ${sub.theory_full_marks} + Pr ${sub.practical_full_marks}` : ''})
@@ -1038,7 +1264,9 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
 
               {marksSheet.length === 0 ? (
                 <p className="text-sm text-slate-500 py-8 text-center">
-                  Select an examination and subject assigned to you to record or review student marks.
+                  {!canAdminExam && markEntryExams.length === 0
+                    ? 'No examination subjects are currently assigned to you for mark entry.'
+                    : 'Select an examination and subject assigned to you to record or review student marks.'}
                 </p>
               ) : (
                 <>
@@ -1271,13 +1499,14 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                       setMarksExamId(nextId);
                       setMarksSectionId('');
                       setSelectedStudentUserId('');
-                      const found = exams.find((x) => String(x.id) === nextId);
-                      setMarksSubjectId(found?.subjects?.[0] ? String(found.subjects[0].subject_id) : '');
+                      const found = markEntryExams.find((x) => String(x.id) === nextId);
+                      const allowed = getAssignedSubjectsForExam(found);
+                      setMarksSubjectId(allowed[0] ? String(allowed[0].subject_id) : '');
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">Select examination</option>
-                    {exams.map((ex) => (
+                    {markEntryExams.map((ex) => (
                       <option key={ex.id} value={String(ex.id)}>
                         {ex.name} — {ex.class_name} ({ex.approval_status})
                       </option>
@@ -1290,24 +1519,25 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                     value={selectedMarksExam ? String(selectedMarksExam.class_id) : ''}
                     onChange={(e) => {
                       const clsId = e.target.value;
-                      const matchingExam = exams.find((x) => String(x.class_id) === clsId);
+                      const matchingExam = markEntryExams.find((x) => String(x.class_id) === clsId);
                       if (matchingExam) {
                         setMarksExamId(String(matchingExam.id));
                         setMarksSectionId('');
                         setSelectedStudentUserId('');
-                        setMarksSubjectId(matchingExam.subjects?.[0] ? String(matchingExam.subjects[0].subject_id) : '');
+                        const allowed = getAssignedSubjectsForExam(matchingExam);
+                        setMarksSubjectId(allowed[0] ? String(allowed[0].subject_id) : '');
                       } else {
                         setMarksExamId('');
                         setStudentRoster([]);
                         setSelectedStudentUserId('');
                         setStudentSubjectsSheet([]);
-                        addToast('info', 'No examination for selected class', 'Create an examination for that class first.');
+                        addToast('info', 'No examination for selected class', 'No examination with assigned subjects was found for that class.');
                       }
                     }}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
                   >
                     <option value="">Select class</option>
-                    {classes.map((c) => (
+                    {markEntryClasses.map((c) => (
                       <option key={c.id} value={String(c.id)}>{c.name}</option>
                     ))}
                   </select>
@@ -1638,6 +1868,43 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 ] as CsvColumnDef<ResultRecord>[]}
                 rows={filteredResults}
               />
+              {canAdminExam && Object.keys(inlineRollDrafts).length > 0 && (
+                <button
+                  type="button"
+                  disabled={savingInlineRolls}
+                  onClick={handleSaveInlineResultRolls}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>
+                    {savingInlineRolls
+                      ? 'Saving Rolls...'
+                      : `Save Roll Edits (${Object.keys(inlineRollDrafts).length})`}
+                  </span>
+                </button>
+              )}
+              {canAdminExam && (() => {
+                const targetPublishedExam =
+                  (resultExamFilter
+                    ? exams.find((ex) => String(ex.id) === resultExamFilter && ex.approval_status === 'published')
+                    : null) ||
+                  exams.find(
+                    (ex) =>
+                      ex.approval_status === 'published' &&
+                      filteredResults.some((r) => r.examination_id === ex.id)
+                  );
+                if (!targetPublishedExam) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() => openRollNumberModal(targetPublishedExam.id)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md cursor-pointer"
+                  >
+                    <Hash className="w-3.5 h-3.5" />
+                    <span>Edit Roll Numbers by Rank</span>
+                  </button>
+                );
+              })()}
               {canAdminExam && (
                 <button
                   type="button"
@@ -1681,11 +1948,46 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   <div>
                     <p className="font-medium text-slate-900">{r.student_name}</p>
                     <p className="text-xs font-mono text-slate-500">
-                      {r.student_code} · Roll {r.roll_number || '—'}
+                      {r.student_code} · Prev Roll {r.previous_roll_number || r.roll_number || '—'}
                       {r.section_name ? ` · Sec ${r.section_name}` : ''}
                     </p>
                   </div>
                 ),
+              },
+              {
+                key: 'roll_number',
+                header: 'Roll Number',
+                render: (r) => {
+                  const key = `${r.examination_id}:${r.student_user_id}`;
+                  const currentVal =
+                    inlineRollDrafts[key] !== undefined
+                      ? inlineRollDrafts[key]
+                      : r.generated_roll_number !== undefined && r.generated_roll_number !== ''
+                        ? r.generated_roll_number
+                        : r.roll_number || '';
+                  if (canAdminExam && r.status === 'published') {
+                    return (
+                      <input
+                        type="text"
+                        value={currentVal}
+                        onChange={(e) =>
+                          setInlineRollDrafts((prev) => ({
+                            ...prev,
+                            [key]: e.target.value,
+                          }))
+                        }
+                        placeholder="Roll"
+                        aria-label={`Roll number for ${r.student_name}`}
+                        className="w-20 px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                      />
+                    );
+                  }
+                  return (
+                    <span className="font-mono text-xs text-slate-700 tabular-nums">
+                      {currentVal || '—'}
+                    </span>
+                  );
+                },
               },
               {
                 key: 'exam',
@@ -2789,6 +3091,151 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
           await loadBase();
         }}
       />
+
+      {/* Post-Publication Generated Roll Numbers Modal */}
+      <Modal
+        open={rollModalOpen}
+        onClose={() => {
+          if (!rollModalSaving) setRollModalOpen(false);
+        }}
+        title={
+          rollModalExam
+            ? `Generated Roll Numbers — ${rollModalExam.name}`
+            : 'Generated Roll Numbers by Rank'
+        }
+        maxWidth="2xl"
+      >
+        {rollModalLoading ? (
+          <div className="py-10 text-center text-xs text-slate-500">
+            Loading merit ranking and generated roll numbers...
+          </div>
+        ) : (
+          <form onSubmit={handleSaveModalRolls} className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
+              <div className="text-xs text-slate-700">
+                <p className="font-semibold text-slate-900">
+                  {rollModalExam?.class_name || ''} {rollModalExam?.session_name ? `· ${rollModalExam.session_name}` : ''}
+                </p>
+                <p className="text-slate-500 mt-0.5">
+                  Roll numbers are automatically generated by merit rank for students who passed. Type in any box to manually adjust.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="text-xs text-slate-600 flex items-center gap-1.5">
+                  <span>Start Roll:</span>
+                  <input
+                    type="number"
+                    min="1"
+                    value={rollStartNumber}
+                    onChange={(e) => setRollStartNumber(e.target.value)}
+                    className="w-16 px-2 py-1 text-xs font-mono border border-slate-300 rounded bg-white"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={handleAutoGenerateModalRolls}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Auto-Generate from Rank</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="border border-slate-200 rounded-md overflow-x-auto max-h-[55vh] overflow-y-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-slate-600 z-10">
+                  <tr>
+                    <th className="px-3 py-2">Rank</th>
+                    <th className="px-3 py-2">Student</th>
+                    <th className="px-3 py-2 text-right">Marks / %</th>
+                    <th className="px-3 py-2 text-right">GPA / Grade</th>
+                    <th className="px-3 py-2 text-center">Result</th>
+                    <th className="px-3 py-2">Prev Roll</th>
+                    <th className="px-3 py-2">New Roll (Editable)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rollModalRows.map((row, idx) => (
+                    <tr key={row.student_user_id} className={row.pass_fail !== 'Pass' ? 'bg-slate-50/60' : undefined}>
+                      <td className="px-3 py-2 font-mono font-semibold text-slate-900 tabular-nums">
+                        {row.merit_rank ? `#${row.merit_rank}` : '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        <p className="font-medium text-slate-900">{row.student_name}</p>
+                        <p className="text-[11px] font-mono text-slate-500">
+                          {row.student_code}
+                          {row.section_name ? ` · Sec ${row.section_name}` : ''}
+                        </p>
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-800">
+                        {row.total_obtained}/{row.total_full} ({Number(row.percentage).toFixed(1)}%)
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono tabular-nums text-slate-900">
+                        {Number(row.gpa).toFixed(2)} ({row.grade})
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        <StatusText status={row.pass_fail} />
+                      </td>
+                      <td className="px-3 py-2 font-mono text-slate-500 tabular-nums">
+                        {row.previous_roll_number || '—'}
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="text"
+                          value={row.generated_roll_number}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setRollModalRows((prev) => {
+                              const next = [...prev];
+                              next[idx] = { ...next[idx], generated_roll_number: val };
+                              return next;
+                            });
+                          }}
+                          placeholder={row.pass_fail === 'Pass' ? 'Enter roll' : 'Optional'}
+                          aria-label={`Generated roll number for ${row.student_name}`}
+                          className="w-24 px-2.5 py-1 text-xs font-mono border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600/20 focus:border-blue-600"
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={applyRollsToProfiles}
+                  onChange={(e) => setApplyRollsToProfiles(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300"
+                />
+                <span>Also update student profile &amp; current class enrollment roll numbers</span>
+              </label>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={rollModalSaving}
+                  onClick={() => setRollModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={rollModalSaving}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-md cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{rollModalSaving ? 'Saving...' : 'Save Roll Numbers'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={Boolean(deleteExamTarget)}

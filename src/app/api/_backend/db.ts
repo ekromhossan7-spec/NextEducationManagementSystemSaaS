@@ -276,6 +276,14 @@ async function migrateRolesConstraintIfNeeded(): Promise<void> {
   if (tbl && tbl.sql && !tbl.sql.includes('org_owner')) {
     await db.execute('PRAGMA foreign_keys = OFF');
     await db.executeMultiple(`
+      CREATE TABLE IF NOT EXISTS _backup_user_roles (
+        user_id INTEGER NOT NULL,
+        role_id INTEGER NOT NULL,
+        assigned_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      DELETE FROM _backup_user_roles;
+      INSERT INTO _backup_user_roles (user_id, role_id, assigned_at)
+      SELECT user_id, role_id, assigned_at FROM user_roles;
       CREATE TABLE IF NOT EXISTS roles_v4 (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
@@ -286,6 +294,12 @@ async function migrateRolesConstraintIfNeeded(): Promise<void> {
       SELECT id, name, display_name, description FROM roles;
       DROP TABLE roles;
       ALTER TABLE roles_v4 RENAME TO roles;
+      INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_at)
+      SELECT b.user_id, b.role_id, b.assigned_at
+      FROM _backup_user_roles b
+      WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = b.user_id)
+        AND EXISTS (SELECT 1 FROM roles r WHERE r.id = b.role_id);
+      DROP TABLE IF EXISTS _backup_user_roles;
     `);
     await db.execute('PRAGMA foreign_keys = ON');
   }
@@ -361,7 +375,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v13_2026_12_05';
+const SCHEMA_VERSION = 'v16_2026_12_08_student_dashboard_integrity';
 
 async function loadOrCreatePersistedCipherKey(): Promise<void> {
   if ((getRuntimeEnvVar('SESSION_SECRET') || getRuntimeEnvVar('TURSO_AUTH_TOKEN') || '').trim()) return;
@@ -463,6 +477,10 @@ export async function initializeDatabase(): Promise<void> {
         email_verify_code TEXT DEFAULT NULL,
         email_verify_expires_at TEXT DEFAULT NULL,
         last_login_at TEXT DEFAULT NULL,
+        persistent_role TEXT NOT NULL DEFAULT '',
+        persistent_roles_json TEXT NOT NULL DEFAULT '[]',
+        role_updated_at TEXT DEFAULT NULL,
+        created_by_user_id INTEGER DEFAULT NULL,
         is_deleted INTEGER NOT NULL DEFAULT 0,
         deleted_at TEXT DEFAULT NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -790,6 +808,7 @@ export async function initializeDatabase(): Promise<void> {
         student_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         section_id INTEGER REFERENCES sections(id) ON DELETE SET NULL,
         roll_number_snapshot TEXT DEFAULT '',
+        generated_roll_number TEXT DEFAULT '',
         total_obtained REAL NOT NULL DEFAULT 0,
         total_full REAL NOT NULL DEFAULT 0,
         percentage REAL NOT NULL DEFAULT 0,
@@ -1296,6 +1315,7 @@ export async function initializeDatabase(): Promise<void> {
       ensureColumns('results', [
         ['section_id', 'INTEGER DEFAULT NULL'],
         ['roll_number_snapshot', "TEXT DEFAULT ''"],
+        ['generated_roll_number', "TEXT DEFAULT ''"],
         ['failed_subject_count', 'INTEGER NOT NULL DEFAULT 0'],
         ['total_subjects', 'INTEGER NOT NULL DEFAULT 0'],
       ]),
@@ -1337,6 +1357,10 @@ export async function initializeDatabase(): Promise<void> {
         ['last_login_at', 'TEXT DEFAULT NULL'],
         ['mobile', "TEXT NOT NULL DEFAULT ''"],
         ['login_user_id', 'TEXT DEFAULT NULL'],
+        ['persistent_role', "TEXT NOT NULL DEFAULT ''"],
+        ['persistent_roles_json', "TEXT NOT NULL DEFAULT '[]'"],
+        ['role_updated_at', 'TEXT DEFAULT NULL'],
+        ['created_by_user_id', 'INTEGER DEFAULT NULL'],
         ['is_deleted', 'INTEGER NOT NULL DEFAULT 0'],
         ['deleted_at', 'TEXT DEFAULT NULL'],
       ]),
@@ -1428,6 +1452,14 @@ export async function initializeDatabase(): Promise<void> {
     if (usersTbl && usersTbl.sql && /email\s+TEXT\s+NOT\s+NULL/i.test(usersTbl.sql)) {
       await db.execute('PRAGMA foreign_keys = OFF');
       await db.executeMultiple(`
+        CREATE TABLE IF NOT EXISTS _backup_user_roles (
+          user_id INTEGER NOT NULL,
+          role_id INTEGER NOT NULL,
+          assigned_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        DELETE FROM _backup_user_roles;
+        INSERT INTO _backup_user_roles (user_id, role_id, assigned_at)
+        SELECT user_id, role_id, assigned_at FROM user_roles;
         CREATE TABLE IF NOT EXISTS users_v11 (
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           organization_id INTEGER REFERENCES organizations(id) ON DELETE CASCADE,
@@ -1442,6 +1474,10 @@ export async function initializeDatabase(): Promise<void> {
           email_verify_code TEXT DEFAULT NULL,
           email_verify_expires_at TEXT DEFAULT NULL,
           last_login_at TEXT DEFAULT NULL,
+          persistent_role TEXT NOT NULL DEFAULT '',
+          persistent_roles_json TEXT NOT NULL DEFAULT '[]',
+          role_updated_at TEXT DEFAULT NULL,
+          created_by_user_id INTEGER DEFAULT NULL,
           is_deleted INTEGER NOT NULL DEFAULT 0,
           deleted_at TEXT DEFAULT NULL,
           created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -1450,16 +1486,25 @@ export async function initializeDatabase(): Promise<void> {
         INSERT OR IGNORE INTO users_v11 (
           id, organization_id, full_name, email, login_user_id, mobile, password_hash, status,
           email_verified, pending_email, email_verify_code, email_verify_expires_at,
-          last_login_at, is_deleted, deleted_at, created_at, updated_at
+          last_login_at, persistent_role, persistent_roles_json, role_updated_at, created_by_user_id,
+          is_deleted, deleted_at, created_at, updated_at
         )
         SELECT id, organization_id, full_name,
                CASE WHEN TRIM(COALESCE(email, '')) = '' THEN NULL ELSE email END,
                login_user_id, COALESCE(mobile, ''), password_hash, status,
                email_verified, pending_email, email_verify_code, email_verify_expires_at,
-               last_login_at, COALESCE(is_deleted, 0), deleted_at, created_at, updated_at
+               last_login_at, COALESCE(persistent_role, ''), COALESCE(persistent_roles_json, '[]'),
+               role_updated_at, created_by_user_id,
+               COALESCE(is_deleted, 0), deleted_at, created_at, updated_at
         FROM users;
         DROP TABLE users;
         ALTER TABLE users_v11 RENAME TO users;
+        INSERT OR IGNORE INTO user_roles (user_id, role_id, assigned_at)
+        SELECT b.user_id, b.role_id, b.assigned_at
+        FROM _backup_user_roles b
+        WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = b.user_id)
+          AND EXISTS (SELECT 1 FROM roles r WHERE r.id = b.role_id);
+        DROP TABLE IF EXISTS _backup_user_roles;
       `);
       await db.execute('PRAGMA foreign_keys = ON');
     }
@@ -1739,7 +1784,110 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
     await execSql('UPDATE organizations SET numeric_code = ? WHERE id = ?', [candidate, org.id]);
   }
 
-  // 2. Backfill missing user_roles for existing active student_profiles and teacher_profiles with zero roles
+  // 2. Restore missing user_roles from durable persistent role snapshots across ALL roles,
+  //    then sync durable snapshots from user_roles for existing users, and only fall back to
+  //    student_profiles / teacher_profiles when a user has neither user_roles nor a persistent snapshot.
+  const allRoleRows = await queryAll<{ id: number; name: string }>('SELECT id, name FROM roles');
+  const roleIdByName = new Map(allRoleRows.map((r) => [String(r.name), Number(r.id)]));
+
+  const usersMissingRolesButWithSnapshot = await queryAll<{
+    id: number;
+    persistent_role: string | null;
+    persistent_roles_json: string | null;
+  }>(
+    `SELECT u.id, u.persistent_role, u.persistent_roles_json
+     FROM users u
+     WHERE COALESCE(u.is_deleted, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id)
+       AND (
+         TRIM(COALESCE(u.persistent_role, '')) != ''
+         OR (TRIM(COALESCE(u.persistent_roles_json, '')) != '' AND TRIM(COALESCE(u.persistent_roles_json, '')) != '[]')
+       )`
+  );
+
+  for (const row of usersMissingRolesButWithSnapshot) {
+    const restoredNames: string[] = [];
+    if (row.persistent_roles_json) {
+      try {
+        const parsed = JSON.parse(row.persistent_roles_json);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (typeof item === 'string' && roleIdByName.has(item) && !restoredNames.includes(item)) {
+              restoredNames.push(item);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+    if (row.persistent_role && roleIdByName.has(row.persistent_role) && !restoredNames.includes(row.persistent_role)) {
+      restoredNames.push(row.persistent_role);
+    }
+    for (const rName of restoredNames) {
+      const rId = roleIdByName.get(rName);
+      if (rId) {
+        await execSql('INSERT OR IGNORE INTO user_roles (user_id, role_id) VALUES (?, ?)', [row.id, rId]);
+      }
+    }
+  }
+
+  // Backfill persistent_role / persistent_roles_json for non-deleted users who have user_roles
+  // but do not yet have a populated persistent snapshot (never overwriting an existing snapshot).
+  const usersNeedingSnapshot = await queryAll<{ id: number; roles_csv: string | null }>(
+    `SELECT u.id, GROUP_CONCAT(r.name) as roles_csv
+     FROM users u
+     JOIN user_roles ur ON ur.user_id = u.id
+     JOIN roles r ON r.id = ur.role_id
+     WHERE COALESCE(u.is_deleted, 0) = 0
+       AND (
+         TRIM(COALESCE(u.persistent_roles_json, '')) IN ('', '[]')
+         OR TRIM(COALESCE(u.persistent_role, '')) = ''
+       )
+     GROUP BY u.id`
+  );
+
+  const rolePriorityOrder = ['super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian', 'student'];
+  for (const uRow of usersNeedingSnapshot) {
+    const rawNames = String(uRow.roles_csv || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => Boolean(s) && roleIdByName.has(s));
+    const uniqueOrdered = rolePriorityOrder.filter((r) => rawNames.includes(r));
+    if (uniqueOrdered.length > 0) {
+      await execSql(
+        `UPDATE users
+         SET persistent_role = ?,
+             persistent_roles_json = ?,
+             role_updated_at = COALESCE(role_updated_at, datetime('now'))
+         WHERE id = ?`,
+        [uniqueOrdered[0], JSON.stringify(uniqueOrdered), uRow.id]
+      );
+    }
+  }
+
+  // Repair users.organization_id if somehow null while profile has organization_id
+  await execSql(
+    `UPDATE users
+     SET organization_id = (
+       SELECT sp.organization_id FROM student_profiles sp WHERE sp.user_id = users.id LIMIT 1
+     )
+     WHERE COALESCE(is_deleted, 0) = 0
+       AND organization_id IS NULL
+       AND EXISTS (SELECT 1 FROM student_profiles sp WHERE sp.user_id = users.id AND sp.organization_id IS NOT NULL)`
+  );
+  await execSql(
+    `UPDATE users
+     SET organization_id = (
+       SELECT tp.organization_id FROM teacher_profiles tp WHERE tp.user_id = users.id LIMIT 1
+     )
+     WHERE COALESCE(is_deleted, 0) = 0
+       AND organization_id IS NULL
+       AND EXISTS (SELECT 1 FROM teacher_profiles tp WHERE tp.user_id = users.id AND tp.organization_id IS NOT NULL)`
+  );
+
+  // Fallback for profile rows missing user_roles (handles empty, 'unassigned', or stale snapshot values
+  // without ever overriding legitimate non-student/non-teacher roles)
   await execSql(
     `INSERT OR IGNORE INTO user_roles (user_id, role_id)
      SELECT sp.user_id, r.id
@@ -1747,7 +1895,13 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
      JOIN users u ON u.id = sp.user_id
      JOIN roles r ON r.name = 'student'
      WHERE COALESCE(u.is_deleted, 0) = 0
-       AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = sp.user_id)`
+       AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+       AND NOT EXISTS (
+         SELECT 1 FROM user_roles ur2
+         JOIN roles r2 ON r2.id = ur2.role_id
+         WHERE ur2.user_id = sp.user_id
+           AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+       )`
   );
   await execSql(
     `INSERT OR IGNORE INTO user_roles (user_id, role_id)
@@ -1756,10 +1910,225 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
      JOIN users u ON u.id = tp.user_id
      JOIN roles r ON r.name = 'teacher'
      WHERE COALESCE(u.is_deleted, 0) = 0
-       AND NOT EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = tp.user_id)`
+       AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'student', 'guardian')
+       AND NOT EXISTS (
+         SELECT 1 FROM user_roles ur2
+         JOIN roles r2 ON r2.id = ur2.role_id
+         WHERE ur2.user_id = tp.user_id
+           AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'student', 'guardian')
+       )`
+  );
+  await execSql(
+    `UPDATE users
+     SET persistent_role = 'student',
+         persistent_roles_json = '["student"]',
+         role_updated_at = COALESCE(role_updated_at, datetime('now'))
+     WHERE COALESCE(is_deleted, 0) = 0
+       AND LOWER(TRIM(COALESCE(persistent_role, ''))) IN ('', 'unassigned')
+       AND EXISTS (
+         SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+         WHERE ur.user_id = users.id AND r.name = 'student'
+       )`
+  );
+  await execSql(
+    `UPDATE users
+     SET persistent_role = 'teacher',
+         persistent_roles_json = '["teacher"]',
+         role_updated_at = COALESCE(role_updated_at, datetime('now'))
+     WHERE COALESCE(is_deleted, 0) = 0
+       AND LOWER(TRIM(COALESCE(persistent_role, ''))) IN ('', 'unassigned')
+       AND EXISTS (
+         SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+         WHERE ur.user_id = users.id AND r.name = 'teacher'
+       )`
   );
 
-  // 3. Backfill permanent 8-10 digit numeric login_user_id for existing students lacking one
+  // 3. Reconcile student_enrollments & promotion placement non-destructively so
+  //    admitted, attended, and promoted students are consistently tracked across sessions.
+  await execSql(
+    `INSERT OR IGNORE INTO student_enrollments (
+       organization_id, student_user_id, session_id, class_id, section_id, roll_number, status
+     )
+     SELECT
+       sp.organization_id,
+       sp.user_id,
+       sp.session_id,
+       sp.class_id,
+       sp.section_id,
+       COALESCE(sp.roll_number, ''),
+       CASE
+         WHEN LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) IN ('inactive', 'transferred', 'withdrawn', 'graduated', 'promoted', 'repeated')
+           THEN LOWER(TRIM(sp.academic_status))
+         ELSE 'active'
+       END
+     FROM student_profiles sp
+     JOIN users u ON u.id = sp.user_id
+     WHERE COALESCE(u.is_deleted, 0) = 0
+       AND sp.session_id IS NOT NULL
+       AND sp.class_id IS NOT NULL
+       AND EXISTS (SELECT 1 FROM academic_sessions ses WHERE ses.id = sp.session_id AND ses.organization_id = sp.organization_id)
+       AND EXISTS (SELECT 1 FROM classes c WHERE c.id = sp.class_id AND c.organization_id = sp.organization_id)`
+  );
+
+  // Backfill historical session enrollments from student_attendance where enrollment rows were never created
+  const attSessions = await queryAll<{
+    organization_id: number;
+    student_user_id: number;
+    session_id: number;
+    class_id: number;
+    section_id: number | null;
+    roll_number: string | null;
+    current_session_id: number | null;
+  }>(
+    `SELECT
+       sa.organization_id,
+       sa.student_user_id,
+       sa.session_id,
+       sa.class_id,
+       sa.section_id,
+       sp.roll_number,
+       sp.session_id as current_session_id
+     FROM student_attendance sa
+     JOIN (
+       SELECT organization_id, student_user_id, session_id, MAX(id) as max_id
+       FROM student_attendance
+       GROUP BY organization_id, student_user_id, session_id
+     ) latest ON latest.max_id = sa.id
+     JOIN users u ON u.id = sa.student_user_id AND COALESCE(u.is_deleted, 0) = 0
+     LEFT JOIN student_profiles sp ON sp.user_id = sa.student_user_id
+     WHERE NOT EXISTS (
+       SELECT 1 FROM student_enrollments se
+       WHERE se.organization_id = sa.organization_id
+         AND se.student_user_id = sa.student_user_id
+         AND se.session_id = sa.session_id
+     )`
+  );
+  for (const row of attSessions) {
+    const enrollStatus =
+      row.current_session_id && Number(row.current_session_id) !== Number(row.session_id)
+        ? 'completed'
+        : 'active';
+    await execSql(
+      `INSERT OR IGNORE INTO student_enrollments (
+         organization_id, student_user_id, session_id, class_id, section_id, roll_number, status
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        row.organization_id,
+        row.student_user_id,
+        row.session_id,
+        row.class_id,
+        row.section_id ?? null,
+        row.roll_number || '',
+        enrollStatus,
+      ]
+    );
+  }
+
+  // Reconcile non-reversed promotion records so promoted students appear in their new session & class
+  const activePromotions = await queryAll<{
+    id: number;
+    organization_id: number;
+    student_user_id: number;
+    from_session_id: number | null;
+    to_session_id: number | null;
+    from_class_id: number;
+    to_class_id: number;
+    from_section_id: number | null;
+    to_section_id: number | null;
+    to_roll_number: string;
+    sp_session_id: number | null;
+    sp_class_id: number | null;
+    sp_academic_status: string | null;
+  }>(
+    `SELECT pr.id, pr.organization_id, pr.student_user_id,
+            COALESCE(pr.from_session_id, pb.from_session_id) as from_session_id,
+            COALESCE(pr.to_session_id, pb.to_session_id) as to_session_id,
+            pr.from_class_id, pr.to_class_id, pr.from_section_id, pr.to_section_id, pr.to_roll_number,
+            sp.session_id as sp_session_id, sp.class_id as sp_class_id, sp.academic_status as sp_academic_status
+     FROM promotion_records pr
+     JOIN promotion_batches pb ON pb.id = pr.batch_id
+     JOIN users u ON u.id = pr.student_user_id AND COALESCE(u.is_deleted, 0) = 0
+     LEFT JOIN student_profiles sp ON sp.user_id = pr.student_user_id
+     WHERE COALESCE(pb.status, 'completed') != 'reversed'
+       AND pr.decision = 'promoted'
+     ORDER BY pr.id ASC`
+  );
+  const latestPromoByStudent = new Map<string, (typeof activePromotions)[number]>();
+  for (const pr of activePromotions) {
+    if (pr.from_session_id && pr.from_class_id) {
+      await execSql(
+        `INSERT OR IGNORE INTO student_enrollments (
+           organization_id, student_user_id, session_id, class_id, section_id, roll_number, status
+         ) VALUES (?, ?, ?, ?, ?, '', 'promoted')`,
+        [pr.organization_id, pr.student_user_id, pr.from_session_id, pr.from_class_id, pr.from_section_id ?? null]
+      );
+      if (pr.to_session_id && Number(pr.from_session_id) !== Number(pr.to_session_id)) {
+        await execSql(
+          `UPDATE student_enrollments
+           SET status = 'promoted'
+           WHERE organization_id = ? AND student_user_id = ? AND session_id = ? AND status IN ('active', 'completed')`,
+          [pr.organization_id, pr.student_user_id, pr.from_session_id]
+        );
+      }
+    }
+    if (pr.to_session_id && pr.to_class_id) {
+      await execSql(
+        `INSERT OR IGNORE INTO student_enrollments (
+           organization_id, student_user_id, session_id, class_id, section_id, roll_number, status
+         ) VALUES (?, ?, ?, ?, ?, ?, 'active')`,
+        [
+          pr.organization_id,
+          pr.student_user_id,
+          pr.to_session_id,
+          pr.to_class_id,
+          pr.to_section_id ?? null,
+          pr.to_roll_number || '',
+        ]
+      );
+    }
+    latestPromoByStudent.set(`${pr.organization_id}:${pr.student_user_id}`, pr);
+  }
+  for (const pr of latestPromoByStudent.values()) {
+    if (!pr.to_session_id || !pr.to_class_id) continue;
+    const spStatus = String(pr.sp_academic_status || 'active').trim().toLowerCase();
+    const isTerminalStatus = ['transferred', 'graduated', 'withdrawn', 'inactive'].includes(spStatus);
+    const spNeedsPlacementFix =
+      pr.sp_session_id === null ||
+      pr.sp_class_id === null ||
+      (pr.from_session_id && Number(pr.sp_session_id) === Number(pr.from_session_id) && Number(pr.sp_class_id) === Number(pr.from_class_id));
+    if (spNeedsPlacementFix) {
+      await execSql(
+        `UPDATE student_profiles
+         SET session_id = ?,
+             class_id = ?,
+             section_id = COALESCE(?, section_id),
+             roll_number = CASE WHEN TRIM(COALESCE(?, '')) != '' THEN ? ELSE roll_number END,
+             academic_status = ?
+         WHERE user_id = ? AND organization_id = ?`,
+        [
+          pr.to_session_id,
+          pr.to_class_id,
+          pr.to_section_id ?? null,
+          pr.to_roll_number || '',
+          pr.to_roll_number || '',
+          isTerminalStatus ? spStatus : 'active',
+          pr.student_user_id,
+          pr.organization_id,
+        ]
+      );
+    } else if (
+      Number(pr.sp_session_id) === Number(pr.to_session_id) &&
+      Number(pr.sp_class_id) === Number(pr.to_class_id) &&
+      spStatus === 'promoted'
+    ) {
+      await execSql(
+        `UPDATE student_profiles SET academic_status = 'active' WHERE user_id = ? AND organization_id = ?`,
+        [pr.student_user_id, pr.organization_id]
+      );
+    }
+  }
+
+  // 4. Backfill permanent 8-10 digit numeric login_user_id for existing students lacking one
   const orgRows = await queryAll<{ id: number; numeric_code: string | null }>(
     'SELECT id, numeric_code FROM organizations'
   );
@@ -1774,7 +2143,7 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
   const usedLoginIds = new Set(existingLoginRows.map((r) => String(r.login_user_id)));
 
   const studentsMissingLogin = await queryAll<{ id: number; organization_id: number | null }>(
-    `SELECT u.id, u.organization_id
+    `SELECT u.id, COALESCE(u.organization_id, sp.organization_id) as organization_id
      FROM users u
      JOIN student_profiles sp ON sp.user_id = u.id
      WHERE COALESCE(u.is_deleted, 0) = 0

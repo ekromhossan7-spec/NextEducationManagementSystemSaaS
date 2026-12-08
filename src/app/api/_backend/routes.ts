@@ -55,6 +55,7 @@ import { registerFinanceRoutes } from './routes/finance';
 import { registerIncomeExpenseRoutes } from './routes/incomeExpense';
 import { registerLoginPageRoutes } from './routes/loginPage';
 import { registerUiCustomizationRoutes } from './routes/uiCustomization';
+import { registerStorageRoutes } from './routes/storage';
 
 export function registerRoutes(app: Express): void {
   // =========================================================================
@@ -1250,9 +1251,9 @@ export function registerRoutes(app: Express): void {
       const created = await withTransaction(async (tx) => {
         const loginUserId = isAutoCredRole && finalOrgId ? await generateUniqueLoginUserId(finalOrgId, tx) : null;
         const result = await execSql(
-          `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-          [finalOrgId, fullName, email || null, loginUserId, mobile, passwordHash, status],
+          `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified, created_by_user_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          [finalOrgId, fullName, email || null, loginUserId, mobile, passwordHash, status, req.user!.id],
           tx
         );
         const createdUserId = result.lastInsertRowid;
@@ -1335,8 +1336,15 @@ export function registerRoutes(app: Express): void {
       const existingMobileRow = await queryOne<{ mobile: string }>('SELECT mobile FROM users WHERE id = ?', [userId]);
       const currentMobile = existingMobileRow?.mobile || '';
       const mobile = req.body?.mobile !== undefined ? sanitizeText(req.body.mobile, 40) : currentMobile;
-      const fallbackRole = (current.roles[0] || 'student') as RoleName;
-      const role = (req.body?.role ? sanitizeText(req.body.role, 30) : (current.roles.length > 0 ? current.primaryRole : fallbackRole)) as RoleName;
+      const requestedRoleRaw = req.body?.role !== undefined ? sanitizeText(req.body.role, 30) : '';
+      const hasExplicitRoleChange = Boolean(requestedRoleRaw);
+      if (hasExplicitRoleChange && !ALL_ROLES.includes(requestedRoleRaw as RoleName)) {
+        res.status(400).json({ error: 'Invalid user role selected.' });
+        return;
+      }
+      const role: RoleName | null = hasExplicitRoleChange
+        ? (requestedRoleRaw as RoleName)
+        : (current.roles.length > 0 ? current.primaryRole : null);
       const status = req.body?.status === 'active' || req.body?.status === 'inactive' ? req.body.status : current.status;
       let organizationId: number | null =
         req.body?.organizationId !== undefined
@@ -1345,11 +1353,16 @@ export function registerRoutes(app: Express): void {
             : null
           : current.organizationId;
 
-      if (!fullName || !ALL_ROLES.includes(role)) {
-        res.status(400).json({ error: 'Invalid user details or role.' });
+      if (!fullName) {
+        res.status(400).json({ error: 'Invalid user details.' });
         return;
       }
-      if (role !== 'student' && !isValidEmail(email)) {
+      const isStudentOnly = (role === 'student') || (!role && current.roles.includes('student'));
+      if (!isStudentOnly && email && !isValidEmail(email)) {
+        res.status(400).json({ error: 'Invalid email address.' });
+        return;
+      }
+      if (!isStudentOnly && role && !isValidEmail(email)) {
         res.status(400).json({ error: 'Valid email address is required for this role.' });
         return;
       }
@@ -1358,7 +1371,7 @@ export function registerRoutes(app: Express): void {
         return;
       }
       if (role === 'super_admin') organizationId = null;
-      else if (!organizationId) {
+      else if (role && !organizationId) {
         res.status(400).json({ error: 'Institution required for non-Super Admin roles.' });
         return;
       }
@@ -1428,7 +1441,7 @@ export function registerRoutes(app: Express): void {
             ipAddress: clientIp,
           }, tx);
         }
-        if (role !== current.primaryRole) {
+        if (hasExplicitRoleChange && role && role !== current.primaryRole) {
           await logAuditEvent({
             organizationId,
             actor: req.user!,
@@ -1466,10 +1479,12 @@ export function registerRoutes(app: Express): void {
           [organizationId, fullName, email || null, mobile, status, userId],
           tx
         );
-        if (req.body?.mobile !== undefined && role === 'teacher') {
+        if (req.body?.mobile !== undefined && (role === 'teacher' || current.roles.includes('teacher'))) {
           await execSql('UPDATE teacher_profiles SET mobile = ? WHERE user_id = ?', [mobile, userId], tx);
         }
-        await setUserRole(userId, role, tx);
+        if (hasExplicitRoleChange && role && role !== current.primaryRole) {
+          await setUserRole(userId, role, tx);
+        }
         if (status === 'inactive') {
           await execSql('DELETE FROM sessions WHERE user_id = ?', [userId], tx);
         }
@@ -2766,31 +2781,50 @@ export function registerRoutes(app: Express): void {
           totalClassesRow,
           pendingExamsRow,
           pendingDuesRow,
-          recentUsers,
+          recentRawUsers,
         ] = await Promise.all([
           queryOne('SELECT * FROM organizations WHERE id = ?', [orgId]),
           getCurrentSubscriptionForOrg(orgId),
           queryOne("SELECT * FROM academic_sessions WHERE organization_id = ? AND status = 'active' LIMIT 1", [orgId]),
-          queryOne<{ count: number }>('SELECT COUNT(*) as count FROM users WHERE organization_id = ?', [orgId]),
           queryOne<{ count: number }>(
-            `SELECT COUNT(*) as count FROM users u
-             JOIN user_roles ur ON ur.user_id = u.id
-             JOIN roles r ON r.id = ur.role_id
-             WHERE u.organization_id = ? AND r.name = 'teacher'`,
+            'SELECT COUNT(*) as count FROM users WHERE organization_id = ? AND COALESCE(is_deleted, 0) = 0',
             [orgId]
           ),
           queryOne<{ count: number }>(
-            `SELECT COUNT(*) as count FROM users u
-             JOIN user_roles ur ON ur.user_id = u.id
-             JOIN roles r ON r.id = ur.role_id
-             WHERE u.organization_id = ? AND r.name = 'student'`,
+            `SELECT COUNT(DISTINCT u.id) as count FROM users u
+             WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0
+               AND (
+                 EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = 'teacher')
+                 OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = 'teacher'
+               )`,
             [orgId]
           ),
           queryOne<{ count: number }>(
-            `SELECT COUNT(*) as count FROM users u
-             JOIN user_roles ur ON ur.user_id = u.id
-             JOIN roles r ON r.id = ur.role_id
-             WHERE u.organization_id = ? AND r.name = 'guardian'`,
+            `SELECT COUNT(DISTINCT u.id) as count FROM users u
+             LEFT JOIN student_profiles sp ON sp.user_id = u.id
+             WHERE COALESCE(u.organization_id, sp.organization_id) = ? AND COALESCE(u.is_deleted, 0) = 0
+               AND (
+                 EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = 'student')
+                 OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = 'student'
+                 OR (
+                   sp.id IS NOT NULL
+                   AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+                   AND NOT EXISTS (
+                     SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id
+                     WHERE ur2.user_id = u.id
+                       AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+                   )
+                 )
+               )`,
+            [orgId]
+          ),
+          queryOne<{ count: number }>(
+            `SELECT COUNT(DISTINCT u.id) as count FROM users u
+             WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0
+               AND (
+                 EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = 'guardian')
+                 OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = 'guardian'
+               )`,
             [orgId]
           ),
           queryOne<{ count: number }>('SELECT COUNT(*) as count FROM classes WHERE organization_id = ?', [orgId]),
@@ -2802,17 +2836,52 @@ export function registerRoutes(app: Express): void {
             "SELECT COALESCE(SUM(MAX(0, amount - discount_amount + late_fee - paid_amount)), 0) as total FROM student_fee_dues WHERE organization_id = ? AND status IN ('due', 'partial')",
             [orgId]
           ),
-          queryAll(
-            `SELECT u.id, u.full_name, u.email, u.status, u.created_at, r.name as role, r.display_name as role_display
+          queryAll<{
+            id: number;
+            full_name: string;
+            email: string | null;
+            status: string;
+            created_at: string;
+          }>(
+            `SELECT u.id, u.full_name, COALESCE(u.email, '') as email, u.status, u.created_at
              FROM users u
-             JOIN user_roles ur ON ur.user_id = u.id
-             JOIN roles r ON r.id = ur.role_id
-             WHERE u.organization_id = ?
+             WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0
              ORDER BY u.id DESC
              LIMIT 6`,
             [orgId]
           ),
         ]);
+
+        const recentUserIds = recentRawUsers.map((u) => Number(u.id));
+        const recentRoleMap = new Map<number, { roles: RoleName[]; displays: string[] }>();
+        if (recentUserIds.length > 0) {
+          const pl = recentUserIds.map(() => '?').join(',');
+          const roleRows = await queryAll<{ user_id: number; name: RoleName; display_name: string }>(
+            `SELECT ur.user_id, r.name, r.display_name
+             FROM user_roles ur
+             JOIN roles r ON r.id = ur.role_id
+             WHERE ur.user_id IN (${pl})`,
+            recentUserIds
+          );
+          for (const rr of roleRows) {
+            const uid = Number(rr.user_id);
+            if (!recentRoleMap.has(uid)) recentRoleMap.set(uid, { roles: [], displays: [] });
+            const bucket = recentRoleMap.get(uid)!;
+            if (!bucket.roles.includes(rr.name)) {
+              bucket.roles.push(rr.name);
+              bucket.displays.push(rr.display_name);
+            }
+          }
+        }
+        const recentUsers = recentRawUsers.map((u) => {
+          const bucket = recentRoleMap.get(Number(u.id)) || { roles: [], displays: [] };
+          const primary = ALL_ROLES.find((r) => bucket.roles.includes(r)) || 'unassigned';
+          return {
+            ...u,
+            role: primary,
+            role_display: bucket.displays.length > 0 ? bucket.displays.join(', ') : 'Unassigned',
+          };
+        });
 
         res.json({
           organization,
@@ -3077,4 +3146,5 @@ export function registerRoutes(app: Express): void {
   registerIncomeExpenseRoutes(app);
   registerLoginPageRoutes(app);
   registerUiCustomizationRoutes(app);
+  registerStorageRoutes(app);
 }

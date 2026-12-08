@@ -143,6 +143,7 @@ const DEFAULT_STATS: StudentDashboardStats = {
   maleStudents: 0,
   femaleStudents: 0,
   transferredStudents: 0,
+  totalGuardians: 0,
   graduatedStudents: 0,
   pendingAdmissions: 0,
 };
@@ -389,9 +390,23 @@ export function StudentManagementModule() {
     searchQuery,
   ]);
 
+  const loadFilterClasses = useCallback(async () => {
+    setLoadingFilterClasses(true);
+    try {
+      const qs = new URLSearchParams({ status: 'active' });
+      if (sessionFilter !== 'all') qs.set('sessionId', sessionFilter);
+      const res = await apiFetch<{ classes: ClassRecord[] }>(`/api/org/classes?${qs.toString()}`);
+      setFilterClasses(res.classes || []);
+    } catch {
+      setFilterClasses([]);
+    } finally {
+      setLoadingFilterClasses(false);
+    }
+  }, [sessionFilter]);
+
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadDropdownOptions(), loadDashboard()]);
-  }, [loadDropdownOptions, loadDashboard]);
+    await Promise.all([loadDropdownOptions(), loadFilterClasses(), loadDashboard()]);
+  }, [loadDropdownOptions, loadFilterClasses, loadDashboard]);
 
   useEffect(() => {
     loadDropdownOptions();
@@ -403,25 +418,8 @@ export function StudentManagementModule() {
 
   // Cascading Filter Dropdowns: Academic Year -> Classes
   useEffect(() => {
-    let active = true;
-    const fetchClassesForFilter = async () => {
-      setLoadingFilterClasses(true);
-      try {
-        const qs = new URLSearchParams({ status: 'active' });
-        if (sessionFilter !== 'all') qs.set('sessionId', sessionFilter);
-        const res = await apiFetch<{ classes: ClassRecord[] }>(`/api/org/classes?${qs.toString()}`);
-        if (active) setFilterClasses(res.classes || []);
-      } catch {
-        if (active) setFilterClasses([]);
-      } finally {
-        if (active) setLoadingFilterClasses(false);
-      }
-    };
-    fetchClassesForFilter();
-    return () => {
-      active = false;
-    };
-  }, [sessionFilter]);
+    loadFilterClasses();
+  }, [loadFilterClasses]);
 
   // Cascading Filter Dropdowns: Class -> Sections
   useEffect(() => {
@@ -533,8 +531,19 @@ export function StudentManagementModule() {
     };
   }, [classChangeTarget, newClassId]);
 
-  // Handle New Admissions KPI local date highlight (when clicking New Admissions without custom dates)
+  // Handle New Admissions & Total Guardians KPI local highlights
   const displayedStudents = useMemo(() => {
+    if (kpiFilterActive === 'guardians') {
+      return students.filter((s) =>
+        Boolean(
+          (s.guardian_name || '').trim() ||
+            (s.guardian_phone || '').trim() ||
+            (s.guardian_email || '').trim() ||
+            (s.father_name || '').trim() ||
+            (s.father_mobile || '').trim()
+        )
+      );
+    }
     if (kpiFilterActive !== 'new') return students;
     if (dateFrom || dateTo) return students;
     const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -558,8 +567,8 @@ export function StudentManagementModule() {
     } else if (key === 'transferred') {
       setStatusFilter('transferred');
       setGenderFilter('all');
-    } else if (key === 'graduated') {
-      setStatusFilter('graduated');
+    } else if (key === 'guardians') {
+      setStatusFilter('all');
       setGenderFilter('all');
     } else if (key === 'male') {
       setStatusFilter('all');
@@ -657,21 +666,26 @@ export function StudentManagementModule() {
     setPasswordEdited(false);
     setShowPasswordInput(false);
     const activeSession = sessions.find((s) => s.status === 'active') || sessions[0];
+    const effectiveClassId = st.current_class_id ?? st.class_id;
+    const effectiveSectionId = st.current_section_id ?? st.section_id;
+    const effectiveSessionId = st.current_session_id ?? st.session_id;
+    const effectiveRoll = st.current_roll_number ?? st.roll_number ?? '';
+    const effectiveAcademicStatus = st.current_academic_status ?? st.academic_status ?? (st.status === 'inactive' ? 'inactive' : 'active');
     setStudentForm({
       fullName: st.full_name || '',
       fullNameEn: st.full_name_en || '',
       email: st.email || '',
       password: st.portal_password || '',
       mobile: st.mobile || '',
-      classId: st.class_id ? String(st.class_id) : '',
-      sectionId: st.section_id ? String(st.section_id) : '',
-      sessionId: st.session_id ? String(st.session_id) : activeSession ? String(activeSession.id) : '',
+      classId: effectiveClassId ? String(effectiveClassId) : '',
+      sectionId: effectiveSectionId ? String(effectiveSectionId) : '',
+      sessionId: effectiveSessionId ? String(effectiveSessionId) : activeSession ? String(activeSession.id) : '',
       groupName: st.group_name || '',
       shiftName: st.shift_name || '',
-      academicStatus: st.academic_status || (st.status === 'inactive' ? 'inactive' : 'active'),
+      academicStatus: effectiveAcademicStatus,
       studentCode: (st.student_code || '').replace(/\D+/g, ''),
       admissionNumber: st.admission_number || '',
-      rollNumber: st.roll_number || '',
+      rollNumber: effectiveRoll,
       dateOfBirth: st.date_of_birth || '',
       gender: st.gender || genderOptions[0] || '',
       bloodGroup: st.blood_group || '',
@@ -787,7 +801,7 @@ export function StudentManagementModule() {
     setSaving(true);
     try {
       const payload = {
-        role: 'student',
+        ...(editingStudent ? {} : { role: 'student' }),
         fullName: studentForm.fullName,
         fullNameEn: studentForm.fullNameEn,
         email: studentForm.email.trim(),
@@ -962,7 +976,7 @@ export function StudentManagementModule() {
     { key: 'male', label: 'Male Students', count: stats.maleStudents, color: 'text-indigo-700', icon: Users },
     { key: 'female', label: 'Female Students', count: stats.femaleStudents, color: 'text-rose-700', icon: Users },
     { key: 'transferred', label: 'Transferred Students', count: stats.transferredStudents, color: 'text-amber-700', icon: UserMinus },
-    { key: 'graduated', label: 'Graduated Students', count: stats.graduatedStudents, color: 'text-teal-700', icon: Award },
+    { key: 'guardians', label: 'Total Guardians', count: stats.totalGuardians, color: 'text-teal-700', icon: Users },
   ];
 
   const visibleColCount = Object.values(visibleColumns).filter(Boolean).length + 2;
@@ -1137,6 +1151,7 @@ export function StudentManagementModule() {
                 {filterClasses.map((c) => (
                   <option key={c.id} value={String(c.id)}>
                     {c.name}
+                    {typeof c.student_count === 'number' ? ` (${c.student_count})` : ''}
                   </option>
                 ))}
               </select>
@@ -1444,7 +1459,15 @@ export function StudentManagementModule() {
                     )}
                     {visibleColumns.status && (
                       <td className="px-3 py-3">
-                        <StatusText status={st.academic_status && st.academic_status !== 'active' ? st.academic_status : st.status} />
+                        <StatusText
+                          status={
+                            st.enrollment_status && st.enrollment_status !== 'active'
+                              ? st.enrollment_status
+                              : st.academic_status && st.academic_status !== 'active'
+                                ? st.academic_status
+                                : st.status
+                          }
+                        />
                       </td>
                     )}
                     {visibleColumns.admissionStatus && (
@@ -1494,10 +1517,13 @@ export function StudentManagementModule() {
                         <button
                           type="button"
                           onClick={() => {
+                            const effClass = st.current_class_id ?? st.class_id;
+                            const effSection = st.current_section_id ?? st.section_id;
+                            const effRoll = st.current_roll_number ?? st.roll_number ?? '';
                             setClassChangeTarget(st);
-                            setNewClassId(st.class_id ? String(st.class_id) : '');
-                            setNewSectionId(st.section_id ? String(st.section_id) : '');
-                            setNewRollNumber(st.roll_number || '');
+                            setNewClassId(effClass ? String(effClass) : '');
+                            setNewSectionId(effSection ? String(effSection) : '');
+                            setNewRollNumber(effRoll);
                           }}
                           className="p-1.5 text-slate-600 hover:text-purple-700 hover:bg-purple-50 rounded"
                           title="Change Class or Section"

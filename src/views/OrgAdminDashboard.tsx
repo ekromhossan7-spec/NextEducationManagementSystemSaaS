@@ -239,8 +239,10 @@ export function OrgAdminDashboard() {
   }, [isAccountant, addToast]);
 
   useEffect(() => {
-    loadOverview();
-  }, [loadOverview]);
+    if (activeTab === 'overview') {
+      loadOverview();
+    }
+  }, [activeTab, loadOverview]);
 
   const seatLimit = subscription?.max_users ?? 0;
   const seatPercent = seatLimit > 0 ? Math.min(100, Math.round((stats.totalUsers / seatLimit) * 100)) : 0;

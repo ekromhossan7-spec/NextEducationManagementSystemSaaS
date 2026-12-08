@@ -297,9 +297,9 @@ export function registerBulkRoutes(app: Express): void {
           const importedStudent = await withTransaction(async (tx) => {
             const loginUserId = role === 'student' ? await generateUniqueStudentLoginUserId(orgId, tx) : null;
             const userRes = await execSql(
-              `INSERT INTO users (organization_id, full_name, email, login_user_id, password_hash, status, email_verified)
-               VALUES (?, ?, ?, ?, ?, ?, 1)`,
-              [orgId, fullName, email || null, loginUserId, passwordHash, status],
+              `INSERT INTO users (organization_id, full_name, email, login_user_id, password_hash, status, email_verified, created_by_user_id)
+               VALUES (?, ?, ?, ?, ?, ?, 1, ?)`,
+              [orgId, fullName, email || null, loginUserId, passwordHash, status, req.user!.id],
               tx
             );
             const createdId = userRes.lastInsertRowid;
@@ -606,16 +606,14 @@ export function registerBulkRoutes(app: Express): void {
         }
 
         if (isTeacherOnly) {
-          const isClassTeacher = await queryOne(
-            'SELECT id FROM classes WHERE id = ? AND organization_id = ? AND teacher_id = ?',
-            [exam.class_id, orgId, req.user!.id]
-          );
           const isSubjectTeacher = await queryOne(
-            'SELECT id FROM class_subjects WHERE organization_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?',
-            [orgId, exam.class_id, subjectId, req.user!.id]
+            `SELECT id FROM class_subjects
+             WHERE organization_id = ? AND class_id = ? AND subject_id = ? AND teacher_id = ?
+               AND (session_id IS NULL OR session_id = ?)`,
+            [orgId, exam.class_id, subjectId, req.user!.id, exam.session_id]
           );
-          if (!isClassTeacher && !isSubjectTeacher) {
-            res.status(403).json({ error: 'Forbidden: You are not assigned to this class or subject.' });
+          if (!isSubjectTeacher) {
+            res.status(403).json({ error: 'Forbidden: You are not assigned to teach this subject.' });
             return;
           }
         }

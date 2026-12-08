@@ -2,6 +2,7 @@ import type { NextRouteApp as Express, ApiResponse as Response } from '../router
 import { execSql, queryAll, queryOne, withTransaction } from '../db';
 import {
   ACADEMIC_ROLES,
+  ALL_ROLES,
   decryptSecret,
   encryptSecret,
   getClientIp,
@@ -32,6 +33,7 @@ import {
   sanitizeText,
   setUserRole,
 } from '../helpers';
+import { uploadImageToR2 } from '../r2Storage';
 import { buildStudentAcademicHistory } from './exams';
 
 const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin'];
@@ -403,6 +405,68 @@ export function registerAcademicRoutes(app: Express): void {
         sessionValid = Boolean(ses);
       }
 
+      const classCountSubquery =
+        sessionId && Number.isInteger(sessionId)
+          ? `(SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              LEFT JOIN student_enrollments se
+                ON se.organization_id = sp.organization_id
+               AND se.student_user_id = sp.user_id
+               AND se.session_id = ?
+              WHERE sp.organization_id = c.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND COALESCE(sp.is_archived, 0) = 0
+                AND su.status = 'active'
+                AND (
+                  (se.id IS NOT NULL AND se.class_id = c.id AND se.status IN ('active', 'repeated'))
+                  OR (se.id IS NULL AND sp.class_id = c.id AND sp.session_id = ? AND LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn'))
+                ))`
+          : `(SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              WHERE sp.class_id = c.id
+                AND sp.organization_id = c.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND COALESCE(sp.is_archived, 0) = 0
+                AND su.status = 'active'
+                AND LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn'))`;
+
+      const finalClassParams: Array<string | number> =
+        sessionId && Number.isInteger(sessionId)
+          ? [sessionId, sessionId, ...classParams]
+          : classParams;
+
+      const sectionCountSubquery =
+        sessionId && Number.isInteger(sessionId)
+          ? `(SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              LEFT JOIN student_enrollments se
+                ON se.organization_id = sp.organization_id
+               AND se.student_user_id = sp.user_id
+               AND se.session_id = ?
+              WHERE sp.organization_id = s.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND COALESCE(sp.is_archived, 0) = 0
+                AND su.status = 'active'
+                AND (
+                  (se.id IS NOT NULL AND se.section_id = s.id AND se.status IN ('active', 'repeated'))
+                  OR (se.id IS NULL AND sp.section_id = s.id AND sp.session_id = ? AND LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn'))
+                ))`
+          : `(SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              WHERE sp.section_id = s.id
+                AND sp.organization_id = s.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND COALESCE(sp.is_archived, 0) = 0
+                AND su.status = 'active'
+                AND LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn'))`;
+
+      const sectionQueryParams: Array<string | number> =
+        sessionId && Number.isInteger(sessionId) ? [sessionId, sessionId, orgId] : [orgId];
+
       const [classes, sections] = await Promise.all([
         sessionValid
           ? queryAll(
@@ -410,22 +474,22 @@ export function registerAcademicRoutes(app: Express): void {
                  c.*,
                  u.full_name as teacher_name,
                  u.email as teacher_email,
-                 (SELECT COUNT(*) FROM student_profiles sp WHERE sp.class_id = c.id AND sp.organization_id = c.organization_id) as student_count
+                 ${classCountSubquery} as student_count
                FROM classes c
                LEFT JOIN users u ON u.id = c.teacher_id AND u.organization_id = c.organization_id
                ${classWhere}
                ORDER BY c.class_order ASC, c.id ASC`,
-              classParams
+              finalClassParams
             )
           : Promise.resolve([]),
         queryAll(
           `SELECT s.*, c.name as class_name, c.code as class_code,
-                  (SELECT COUNT(*) FROM student_profiles sp WHERE sp.section_id = s.id AND sp.organization_id = s.organization_id) as student_count
+                  ${sectionCountSubquery} as student_count
            FROM sections s
            JOIN classes c ON c.id = s.class_id AND c.organization_id = s.organization_id
            WHERE s.organization_id = ?
            ORDER BY c.class_order ASC, s.name ASC`,
-          [orgId]
+          sectionQueryParams
         ),
       ]);
       res.json({ classes, sections });
@@ -449,7 +513,15 @@ export function registerAcademicRoutes(app: Express): void {
 
       const sections = await queryAll(
         `SELECT s.*, c.name as class_name, c.code as class_code,
-                (SELECT COUNT(*) FROM student_profiles sp WHERE sp.section_id = s.id AND sp.organization_id = s.organization_id) as student_count
+                (SELECT COUNT(*)
+                 FROM student_profiles sp
+                 JOIN users su ON su.id = sp.user_id
+                 WHERE sp.section_id = s.id
+                   AND sp.organization_id = s.organization_id
+                   AND COALESCE(su.is_deleted, 0) = 0
+                   AND COALESCE(sp.is_archived, 0) = 0
+                   AND su.status = 'active'
+                   AND LOWER(COALESCE(sp.academic_status, 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn')) as student_count
          FROM sections s
          JOIN classes c ON c.id = s.class_id AND c.organization_id = s.organization_id
          ${whereClause}
@@ -1083,8 +1155,17 @@ export function registerAcademicRoutes(app: Express): void {
       const params: Array<string | number> = [orgId];
 
       if (role && role !== 'super_admin') {
-        whereClause += ' AND r.name = ?';
-        params.push(role);
+        if (role === 'unassigned') {
+          whereClause +=
+            " AND NOT EXISTS (SELECT 1 FROM user_roles ur2 WHERE ur2.user_id = u.id) AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) IN ('', 'unassigned')";
+        } else {
+          whereClause +=
+            ` AND (
+                EXISTS (SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id WHERE ur2.user_id = u.id AND r2.name = ?)
+                OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = ?
+              )`;
+          params.push(role, role);
+        }
       }
       if (search) {
         whereClause +=
@@ -1106,7 +1187,6 @@ export function registerAcademicRoutes(app: Express): void {
           `SELECT
              u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id, u.status, u.created_at,
              COALESCE(NULLIF(u.mobile, ''), NULLIF(tp.mobile, ''), NULLIF(sp.guardian_phone, ''), '') as mobile,
-             r.name as role, r.display_name as role_display,
              tp.employee_code, tp.designation, tp.department, tp.qualification, tp.mobile as teacher_mobile, tp.address as teacher_address, tp.hire_date,
              sp.student_code, sp.admission_number, sp.roll_number, sp.full_name_en,
              sp.class_id, sp.section_id, sp.session_id,
@@ -1122,8 +1202,6 @@ export function registerAcademicRoutes(app: Express): void {
              sec.name as section_name,
              ses.name as session_name
            FROM users u
-           JOIN user_roles ur ON ur.user_id = u.id
-           JOIN roles r ON r.id = ur.role_id
            LEFT JOIN teacher_profiles tp ON tp.user_id = u.id AND tp.organization_id = u.organization_id
            LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
            LEFT JOIN classes c ON c.id = sp.class_id AND c.organization_id = u.organization_id
@@ -1136,12 +1214,45 @@ export function registerAcademicRoutes(app: Express): void {
         getInstitutionSettings(orgId),
       ]);
 
+      const userIds = rawUsers.map((u) => Number(u.id)).filter((id) => Number.isInteger(id) && id > 0);
+      const rolesByUser = new Map<number, { roles: RoleName[]; displays: string[] }>();
+      if (userIds.length > 0) {
+        const pl = userIds.map(() => '?').join(',');
+        const roleRows = await queryAll<{ user_id: number; name: RoleName; display_name: string }>(
+          `SELECT ur.user_id, r.name, r.display_name
+           FROM user_roles ur
+           JOIN roles r ON r.id = ur.role_id
+           WHERE ur.user_id IN (${pl})`,
+          userIds
+        );
+        for (const rr of roleRows) {
+          const uid = Number(rr.user_id);
+          if (!rolesByUser.has(uid)) rolesByUser.set(uid, { roles: [], displays: [] });
+          const bucket = rolesByUser.get(uid)!;
+          if (!bucket.roles.includes(rr.name)) {
+            bucket.roles.push(rr.name);
+            bucket.displays.push(rr.display_name);
+          }
+        }
+      }
+
       const canViewStudentCredentials = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
       const users = await Promise.all(
         rawUsers.map(async (u) => {
-          const sanitized =
-            u.role === 'student' ? sanitizeStudentRecordForRole(u, req.user!.primaryRole, settings.fieldPermissions) : u;
-          return attachStudentCredentialFields(sanitized, u.role === 'student' && canViewStudentCredentials);
+          const bucket = rolesByUser.get(Number(u.id)) || { roles: [], displays: [] };
+          const primaryRole = ALL_ROLES.find((r) => bucket.roles.includes(r)) || 'unassigned';
+          const isStudent = primaryRole === 'student' || bucket.roles.includes('student');
+          const withRoles = {
+            ...u,
+            role: primaryRole,
+            role_display: bucket.displays.length > 0 ? bucket.displays.join(', ') : 'Unassigned',
+            roles: bucket.roles,
+            role_displays: bucket.displays,
+          };
+          const sanitized = isStudent
+            ? sanitizeStudentRecordForRole(withRoles, req.user!.primaryRole, settings.fieldPermissions)
+            : withRoles;
+          return attachStudentCredentialFields(sanitized, isStudent && canViewStudentCredentials);
         })
       );
 
@@ -1174,10 +1285,56 @@ export function registerAcademicRoutes(app: Express): void {
         sectionParams.push(classId);
       }
 
+      const dropdownClassCountSubquery =
+        sessionId && Number.isInteger(sessionId)
+          ? `(SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              LEFT JOIN student_enrollments se
+                ON se.organization_id = sp.organization_id
+               AND se.student_user_id = sp.user_id
+               AND se.session_id = ?
+              WHERE sp.organization_id = c.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND COALESCE(sp.is_archived, 0) = 0
+                AND su.status = 'active'
+                AND (
+                  (se.id IS NOT NULL AND se.class_id = c.id AND se.status IN ('active', 'repeated'))
+                  OR (se.id IS NULL AND sp.class_id = c.id AND sp.session_id = ? AND LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn'))
+                ))`
+          : `(SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              WHERE sp.class_id = c.id
+                AND sp.organization_id = c.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND COALESCE(sp.is_archived, 0) = 0
+                AND su.status = 'active'
+                AND LOWER(COALESCE(NULLIF(TRIM(sp.academic_status), ''), 'active')) NOT IN ('inactive', 'transferred', 'graduated', 'withdrawn'))`;
+
+      const finalClassParams: Array<string | number> =
+        sessionId && Number.isInteger(sessionId) ? [sessionId, sessionId, ...classParams] : classParams;
+
       const [sessions, classes, sections, settings, existingGroups, existingShifts] = await Promise.all([
         queryAll(
           `SELECT s.*,
-             (SELECT COUNT(*) FROM student_enrollments se WHERE se.session_id = s.id AND se.organization_id = s.organization_id) as enrollment_count
+             (SELECT COUNT(DISTINCT sp.user_id)
+              FROM student_profiles sp
+              JOIN users su ON su.id = sp.user_id
+              LEFT JOIN student_enrollments se
+                ON se.organization_id = sp.organization_id AND se.student_user_id = sp.user_id AND se.session_id = s.id
+              WHERE sp.organization_id = s.organization_id
+                AND COALESCE(su.is_deleted, 0) = 0
+                AND (
+                  se.id IS NOT NULL
+                  OR sp.session_id = s.id
+                  OR EXISTS (
+                    SELECT 1 FROM student_attendance sa
+                    WHERE sa.organization_id = s.organization_id
+                      AND sa.student_user_id = sp.user_id
+                      AND sa.session_id = s.id
+                  )
+                )) as enrollment_count
            FROM academic_sessions s
            WHERE s.organization_id = ?
            ORDER BY CASE WHEN s.status = 'active' THEN 0 WHEN s.status = 'planned' THEN 1 ELSE 2 END, s.start_date DESC, s.id DESC`,
@@ -1185,11 +1342,11 @@ export function registerAcademicRoutes(app: Express): void {
         ),
         queryAll(
           `SELECT c.*,
-             (SELECT COUNT(*) FROM student_profiles sp WHERE sp.class_id = c.id AND sp.organization_id = c.organization_id) as student_count
+             ${dropdownClassCountSubquery} as student_count
            FROM classes c
            ${classWhere}
            ORDER BY c.class_order ASC, c.id ASC`,
-          classParams
+          finalClassParams
         ),
         queryAll(
           `SELECT s.*, c.name as class_name, c.code as class_code
@@ -1324,131 +1481,480 @@ export function registerAcademicRoutes(app: Express): void {
       const search = sanitizeText(req.query.search, 120).toLowerCase();
 
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
-      const effDateExpr = "COALESCE(NULLIF(sp.admission_date, ''), substr(u.created_at, 1, 10))";
+      const hasSessionFilter = Boolean(sessionId && Number.isInteger(sessionId));
+      const hasClassFilter = Boolean(classId && Number.isInteger(classId));
+      const hasSectionFilter = Boolean(sectionId && Number.isInteger(sectionId));
 
-      let statsWhere = "WHERE u.organization_id = ? AND COALESCE(u.is_deleted, 0) = 0 AND r.name = 'student'";
-      const statsParams: Array<string | number> = [orgId];
-      if (dateFrom) {
-        statsWhere += ` AND ${effDateExpr} >= ?`;
-        statsParams.push(dateFrom);
-      }
-      if (dateTo) {
-        statsWhere += ` AND ${effDateExpr} <= ?`;
-        statsParams.push(dateTo);
-      }
-      if (sessionId && Number.isInteger(sessionId)) {
-        statsWhere += ' AND sp.session_id = ?';
-        statsParams.push(sessionId);
-      }
+      const resilientStudentPredicate = `(
+        EXISTS (
+          SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+          WHERE ur.user_id = u.id AND r.name = 'student'
+        )
+        OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = 'student'
+        OR LOWER(COALESCE(u.persistent_roles_json, '')) LIKE '%"student"%'
+        OR (
+          sp.id IS NOT NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id
+            WHERE ur2.user_id = u.id
+              AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+          )
+          AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+        )
+      )`;
 
-      const listParams: Array<string | number> = [...statsParams];
-      let listWhere = statsWhere;
-      if (classId && Number.isInteger(classId)) {
-        listWhere += ' AND sp.class_id = ?';
-        listParams.push(classId);
-      }
-      if (sectionId && Number.isInteger(sectionId)) {
-        listWhere += ' AND sp.section_id = ?';
-        listParams.push(sectionId);
-      }
-      if (gender && gender.toLowerCase() !== 'all') {
-        listWhere += " AND LOWER(COALESCE(sp.gender, '')) = ?";
-        listParams.push(gender.toLowerCase());
-      }
-      if (admissionStatus && admissionStatus !== 'all') {
-        listWhere += " AND LOWER(COALESCE(sp.admission_status, 'approved')) = ?";
-        listParams.push(admissionStatus);
-      }
-      if (status && status !== 'all') {
-        if (status === 'archived') {
-          listWhere += ' AND COALESCE(sp.is_archived, 0) = 1';
-        } else if (status === 'active') {
-          listWhere +=
-            " AND u.status = 'active' AND COALESCE(sp.is_archived, 0) = 0 AND LOWER(COALESCE(sp.academic_status, 'active')) NOT IN ('inactive', 'transferred', 'graduated')";
-        } else if (status === 'inactive') {
-          listWhere +=
-            " AND (u.status = 'inactive' OR COALESCE(sp.is_archived, 0) = 1 OR LOWER(COALESCE(sp.academic_status, '')) = 'inactive')";
-        } else if (status === 'transferred' || status === 'graduated') {
-          listWhere += ' AND LOWER(COALESCE(sp.academic_status, \'\')) = ?';
-          listParams.push(status);
-        }
-      }
-      if (search) {
-        listWhere +=
-          " AND (LOWER(u.full_name) LIKE ? OR LOWER(COALESCE(sp.full_name_en, '')) LIKE ? OR LOWER(COALESCE(u.email, '')) LIKE ? OR LOWER(COALESCE(u.login_user_id, '')) LIKE ? OR LOWER(COALESCE(sp.student_code, '')) LIKE ? OR LOWER(COALESCE(sp.admission_number, '')) LIKE ? OR LOWER(COALESCE(sp.roll_number, '')) LIKE ? OR LOWER(COALESCE(sp.guardian_phone, '')) LIKE ? OR LOWER(COALESCE(sp.father_name, '')) LIKE ?)";
-        const like = `%${search}%`;
-        listParams.push(like, like, like, like, like, like, like, like, like);
-      }
-
-      const newAdmissionsCond =
-        dateFrom || dateTo ? '1 = 1' : `${effDateExpr} >= ?`;
-      const aggParams: Array<string | number> =
-        dateFrom || dateTo ? [...statsParams] : [thirtyDaysAgo, ...statsParams];
-
-      const [statsRow, rawStudents, settings] = await Promise.all([
-        queryOne<{
-          total_students: number;
-          active_students: number;
-          inactive_students: number;
-          new_admissions: number;
-          male_students: number;
-          female_students: number;
-          transferred_students: number;
-          graduated_students: number;
-          pending_admissions: number;
-        }>(
-          `SELECT
-             COUNT(*) as total_students,
-             COALESCE(SUM(CASE WHEN u.status = 'active' AND COALESCE(sp.is_archived, 0) = 0 AND LOWER(COALESCE(sp.academic_status, 'active')) NOT IN ('inactive', 'transferred', 'graduated') THEN 1 ELSE 0 END), 0) as active_students,
-             COALESCE(SUM(CASE WHEN u.status = 'inactive' OR COALESCE(sp.is_archived, 0) = 1 OR LOWER(COALESCE(sp.academic_status, '')) = 'inactive' THEN 1 ELSE 0 END), 0) as inactive_students,
-             COALESCE(SUM(CASE WHEN ${newAdmissionsCond} THEN 1 ELSE 0 END), 0) as new_admissions,
-             COALESCE(SUM(CASE WHEN LOWER(COALESCE(sp.gender, '')) = 'male' THEN 1 ELSE 0 END), 0) as male_students,
-             COALESCE(SUM(CASE WHEN LOWER(COALESCE(sp.gender, '')) = 'female' THEN 1 ELSE 0 END), 0) as female_students,
-             COALESCE(SUM(CASE WHEN LOWER(COALESCE(sp.academic_status, '')) = 'transferred' THEN 1 ELSE 0 END), 0) as transferred_students,
-             COALESCE(SUM(CASE WHEN LOWER(COALESCE(sp.academic_status, '')) = 'graduated' THEN 1 ELSE 0 END), 0) as graduated_students,
-             COALESCE(SUM(CASE WHEN LOWER(COALESCE(sp.admission_status, 'approved')) = 'pending' THEN 1 ELSE 0 END), 0) as pending_admissions
-           FROM users u
-           JOIN user_roles ur ON ur.user_id = u.id
-           JOIN roles r ON r.id = ur.role_id
-           LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
-           ${statsWhere}`,
-          aggParams
-        ),
+      const [
+        rawStudentUsers,
+        enrollmentRows,
+        attendanceSessionRows,
+        classRows,
+        sectionRows,
+        sessionRows,
+        guardianLinkRows,
+        guardianUserRows,
+        settings,
+      ] = await Promise.all([
         queryAll<Record<string, unknown>>(
           `SELECT
              u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id, u.status, u.created_at,
              COALESCE(NULLIF(u.mobile, ''), NULLIF(sp.guardian_phone, ''), NULLIF(sp.father_mobile, ''), '') as mobile,
-             r.name as role, r.display_name as role_display,
-             sp.student_code, sp.admission_number, sp.roll_number, sp.full_name_en,
-             sp.class_id, sp.section_id, sp.session_id,
-             sp.group_name, sp.shift_name, sp.academic_status,
+             'student' as role, 'Student' as role_display,
+             sp.student_code, sp.admission_number,
+             COALESCE(sp.roll_number, '') as sp_roll_number,
+             sp.full_name_en,
+             sp.class_id as sp_class_id,
+             sp.section_id as sp_section_id,
+             sp.session_id as sp_session_id,
+             sp.academic_status as sp_academic_status,
+             sp.group_name, sp.shift_name,
              sp.admission_date, sp.admission_status, sp.photo_url, sp.documents_json, sp.is_archived,
              sp.date_of_birth, sp.gender, sp.blood_group, sp.religion, sp.nationality, sp.birth_reg_no,
              sp.father_name, sp.father_mobile, sp.mother_name, sp.mother_mobile,
              sp.guardian_name, sp.guardian_phone, sp.guardian_email, sp.guardian_relation, sp.guardian_address,
              sp.present_address, sp.permanent_address, sp.district, sp.upazila, sp.village_area,
              sp.emergency_contact, sp.previous_institution, sp.notes, sp.remarks, sp.enrollment_date,
-             sp.encrypted_login_password, sp.password_changed_by_student,
-             c.name as class_name, c.code as class_code,
-             sec.name as section_name,
-             ses.name as session_name
+             sp.encrypted_login_password, sp.password_changed_by_student
            FROM users u
-           JOIN user_roles ur ON ur.user_id = u.id
-           JOIN roles r ON r.id = ur.role_id
-           LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
-           LEFT JOIN classes c ON c.id = sp.class_id AND c.organization_id = u.organization_id
-           LEFT JOIN sections sec ON sec.id = sp.section_id AND sec.organization_id = u.organization_id
-           LEFT JOIN academic_sessions ses ON ses.id = sp.session_id AND ses.organization_id = u.organization_id
-           ${listWhere}
+           LEFT JOIN student_profiles sp ON sp.user_id = u.id
+           WHERE (u.organization_id = ? OR sp.organization_id = ?)
+             AND COALESCE(u.is_deleted, 0) = 0
+             AND ${resilientStudentPredicate}
            ORDER BY u.id DESC`,
-          listParams
+          [orgId, orgId]
+        ),
+        queryAll<{
+          id: number;
+          student_user_id: number;
+          session_id: number;
+          class_id: number;
+          section_id: number | null;
+          roll_number: string;
+          status: string;
+        }>(
+          `SELECT id, student_user_id, session_id, class_id, section_id, roll_number, status
+           FROM student_enrollments
+           WHERE organization_id = ?
+           ORDER BY id DESC`,
+          [orgId]
+        ),
+        queryAll<{
+          student_user_id: number;
+          session_id: number;
+          class_id: number;
+          section_id: number | null;
+        }>(
+          `SELECT sa.student_user_id, sa.session_id, sa.class_id, sa.section_id
+           FROM student_attendance sa
+           JOIN (
+             SELECT student_user_id, session_id, MAX(id) as max_id
+             FROM student_attendance
+             WHERE organization_id = ?
+             GROUP BY student_user_id, session_id
+           ) latest ON latest.max_id = sa.id
+           WHERE sa.organization_id = ?`,
+          [orgId, orgId]
+        ),
+        queryAll<{ id: number; name: string; code: string }>(
+          'SELECT id, name, code FROM classes WHERE organization_id = ?',
+          [orgId]
+        ),
+        queryAll<{ id: number; class_id: number; name: string }>(
+          'SELECT id, class_id, name FROM sections WHERE organization_id = ?',
+          [orgId]
+        ),
+        queryAll<{ id: number; name: string; start_date: string }>(
+          'SELECT id, name, start_date FROM academic_sessions WHERE organization_id = ?',
+          [orgId]
+        ),
+        queryAll<{
+          guardian_user_id: number;
+          student_user_id: number;
+          guardian_email: string;
+          guardian_mobile: string;
+        }>(
+          `SELECT gl.guardian_user_id, gl.student_user_id, COALESCE(gu.email, '') as guardian_email, COALESCE(gu.mobile, '') as guardian_mobile
+           FROM guardian_links gl
+           JOIN users gu ON gu.id = gl.guardian_user_id
+           WHERE gl.organization_id = ? AND COALESCE(gu.is_deleted, 0) = 0`,
+          [orgId]
+        ),
+        queryAll<{ id: number; email: string; mobile: string }>(
+          `SELECT u.id, COALESCE(u.email, '') as email, COALESCE(u.mobile, '') as mobile
+           FROM users u
+           WHERE u.organization_id = ?
+             AND COALESCE(u.is_deleted, 0) = 0
+             AND (
+               EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = 'guardian')
+               OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = 'guardian'
+               OR LOWER(COALESCE(u.persistent_roles_json, '')) LIKE '%"guardian"%'
+             )`,
+          [orgId]
         ),
         getInstitutionSettings(orgId),
       ]);
 
+      const classById = new Map(classRows.map((c) => [Number(c.id), c]));
+      const sectionById = new Map(sectionRows.map((s) => [Number(s.id), s]));
+      const sessionById = new Map(sessionRows.map((s) => [Number(s.id), s]));
+
+      const enrollmentsByStudent = new Map<number, typeof enrollmentRows>();
+      for (const enr of enrollmentRows) {
+        const uid = Number(enr.student_user_id);
+        if (!enrollmentsByStudent.has(uid)) enrollmentsByStudent.set(uid, []);
+        enrollmentsByStudent.get(uid)!.push(enr);
+      }
+      for (const list of enrollmentsByStudent.values()) {
+        list.sort((a, b) => {
+          const sa = sessionById.get(Number(a.session_id))?.start_date || '';
+          const sb = sessionById.get(Number(b.session_id))?.start_date || '';
+          if (sa !== sb) return sb.localeCompare(sa);
+          if (Number(b.session_id) !== Number(a.session_id)) return Number(b.session_id) - Number(a.session_id);
+          return Number(b.id) - Number(a.id);
+        });
+      }
+
+      const attByStudent = new Map<number, typeof attendanceSessionRows>();
+      for (const att of attendanceSessionRows) {
+        const uid = Number(att.student_user_id);
+        if (!attByStudent.has(uid)) attByStudent.set(uid, []);
+        attByStudent.get(uid)!.push(att);
+      }
+      for (const list of attByStudent.values()) {
+        list.sort((a, b) => {
+          const sa = sessionById.get(Number(a.session_id))?.start_date || '';
+          const sb = sessionById.get(Number(b.session_id))?.start_date || '';
+          if (sa !== sb) return sb.localeCompare(sa);
+          return Number(b.session_id) - Number(a.session_id);
+        });
+      }
+
+      const totalStudentsOrgWide = rawStudentUsers.length;
+
+      interface ResolvedStudentEntry {
+        raw: Record<string, unknown>;
+        userId: number;
+        effSessionId: number | null;
+        effClassId: number | null;
+        effSectionId: number | null;
+        effRoll: string;
+        effStatus: string;
+        spAcademicStatus: string;
+        effAdmissionStatus: string;
+        effGender: string;
+        effDate: string;
+        isArchived: boolean;
+        isActive: boolean;
+        isInactive: boolean;
+        isTransferred: boolean;
+        isGraduated: boolean;
+        isPendingAdmission: boolean;
+      }
+
+      const resolvedForSession: ResolvedStudentEntry[] = [];
+
+      for (const row of rawStudentUsers) {
+        const userId = Number(row.id);
+        const enrollments = enrollmentsByStudent.get(userId) || [];
+        const attRows = attByStudent.get(userId) || [];
+
+        const spSessionId = row.sp_session_id !== null && row.sp_session_id !== undefined ? Number(row.sp_session_id) : null;
+        const spClassId = row.sp_class_id !== null && row.sp_class_id !== undefined ? Number(row.sp_class_id) : null;
+        const spSectionId = row.sp_section_id !== null && row.sp_section_id !== undefined ? Number(row.sp_section_id) : null;
+        const spRoll = String(row.sp_roll_number || '').trim();
+        const rawSpStatus = String(row.sp_academic_status || '').trim().toLowerCase();
+        const spAcademicStatus = rawSpStatus || 'active';
+
+        let effSessionId: number | null = null;
+        let effClassId: number | null = null;
+        let effSectionId: number | null = null;
+        let effRoll = spRoll;
+        let effStatus = spAcademicStatus;
+
+        if (hasSessionFilter) {
+          const enrInSession = enrollments.find((e) => Number(e.session_id) === sessionId);
+          const attInSession = attRows.find((a) => Number(a.session_id) === sessionId);
+          const matchesProfileSession = spSessionId === sessionId;
+
+          if (!enrInSession && !attInSession && !matchesProfileSession) {
+            continue;
+          }
+
+          effSessionId = sessionId;
+          if (enrInSession) {
+            effClassId = Number(enrInSession.class_id);
+            effSectionId = enrInSession.section_id !== null ? Number(enrInSession.section_id) : null;
+            effRoll = String(enrInSession.roll_number || '').trim() || (matchesProfileSession ? spRoll : '');
+            effStatus = String(enrInSession.status || '').trim().toLowerCase() || 'active';
+          } else if (matchesProfileSession) {
+            effClassId = spClassId ?? (attInSession ? Number(attInSession.class_id) : null);
+            effSectionId = spSectionId ?? (attInSession?.section_id !== null && attInSession?.section_id !== undefined ? Number(attInSession.section_id) : null);
+            effRoll = spRoll;
+            effStatus = spAcademicStatus;
+          } else if (attInSession) {
+            effClassId = Number(attInSession.class_id);
+            effSectionId = attInSession.section_id !== null ? Number(attInSession.section_id) : null;
+            effRoll = '';
+            effStatus =
+              spSessionId && spSessionId !== sessionId
+                ? (['transferred', 'graduated', 'withdrawn'].includes(spAcademicStatus) ? spAcademicStatus : 'completed')
+                : spAcademicStatus;
+          }
+        } else {
+          // All Academic Years: resolve each student's current active/latest placement across sessions
+          const spSessionEnroll = spSessionId !== null ? enrollments.find((e) => Number(e.session_id) === spSessionId) : undefined;
+          const activeOrRepeatedEnroll = enrollments.find((e) => ['active', 'repeated'].includes(String(e.status || '').toLowerCase()));
+          const latestEnroll = enrollments[0];
+          const latestAtt = attRows[0];
+
+          const chosenEnroll =
+            spSessionEnroll && !['promoted', 'completed'].includes(String(spSessionEnroll.status || '').toLowerCase())
+              ? spSessionEnroll
+              : activeOrRepeatedEnroll || (spClassId === null || spSessionId === null ? latestEnroll : undefined);
+
+          if (chosenEnroll) {
+            effSessionId = Number(chosenEnroll.session_id);
+            effClassId = Number(chosenEnroll.class_id);
+            effSectionId = chosenEnroll.section_id !== null ? Number(chosenEnroll.section_id) : null;
+            effRoll = String(chosenEnroll.roll_number || '').trim() || spRoll;
+            const enrStat = String(chosenEnroll.status || '').trim().toLowerCase();
+            if (['inactive', 'transferred', 'graduated', 'withdrawn', 'repeated'].includes(enrStat)) {
+              effStatus = enrStat;
+            } else if (['inactive', 'transferred', 'graduated', 'withdrawn'].includes(spAcademicStatus)) {
+              effStatus = spAcademicStatus;
+            } else {
+              effStatus = 'active';
+            }
+          } else if (spClassId !== null || spSessionId !== null) {
+            effSessionId = spSessionId ?? (latestAtt ? Number(latestAtt.session_id) : null);
+            effClassId = spClassId ?? (latestAtt ? Number(latestAtt.class_id) : null);
+            effSectionId = spSectionId ?? (latestAtt?.section_id !== null && latestAtt?.section_id !== undefined ? Number(latestAtt.section_id) : null);
+            effRoll = spRoll;
+            effStatus = spAcademicStatus === 'promoted' ? 'active' : spAcademicStatus;
+          } else if (latestAtt) {
+            effSessionId = Number(latestAtt.session_id);
+            effClassId = Number(latestAtt.class_id);
+            effSectionId = latestAtt.section_id !== null ? Number(latestAtt.section_id) : null;
+            effRoll = spRoll;
+            effStatus = spAcademicStatus === 'promoted' ? 'active' : spAcademicStatus;
+          } else {
+            effStatus = spAcademicStatus === 'promoted' ? 'active' : spAcademicStatus;
+          }
+        }
+
+        const userStatus = String(row.status || 'active').trim().toLowerCase();
+        const isArchived = Number(row.is_archived || 0) === 1;
+        const isInactive = userStatus === 'inactive' || isArchived || effStatus === 'inactive';
+        const isTransferred = effStatus === 'transferred';
+        const isGraduated = effStatus === 'graduated';
+        const isActive = hasSessionFilter
+          ? userStatus === 'active' && !isArchived && !['inactive', 'transferred', 'graduated', 'withdrawn', 'promoted'].includes(effStatus)
+          : userStatus === 'active' && !isArchived && !['inactive', 'transferred', 'graduated', 'withdrawn'].includes(effStatus);
+
+        const effDate = String(row.admission_date || '').trim() || String(row.created_at || '').slice(0, 10);
+        const effAdmissionStatus = String(row.admission_status || '').trim().toLowerCase() || 'approved';
+        const effGender = String(row.gender || '').trim().toLowerCase();
+        const isPendingAdmission = effAdmissionStatus === 'pending';
+
+        resolvedForSession.push({
+          raw: row,
+          userId,
+          effSessionId,
+          effClassId,
+          effSectionId,
+          effRoll,
+          effStatus,
+          spAcademicStatus,
+          effAdmissionStatus,
+          effGender,
+          effDate,
+          isArchived,
+          isActive,
+          isInactive,
+          isTransferred,
+          isGraduated,
+          isPendingAdmission,
+        });
+      }
+
+      // Structural scope (sessionId + classId + sectionId + dateFrom + dateTo) drives the 7 scoped KPIs & student list
+      const scopedStudents = resolvedForSession.filter((item) => {
+        if (dateFrom && item.effDate < dateFrom) return false;
+        if (dateTo && item.effDate > dateTo) return false;
+        if (hasClassFilter && item.effClassId !== classId) return false;
+        if (hasSectionFilter && item.effSectionId !== sectionId) return false;
+        return true;
+      });
+
+      // Compute Total Guardians dynamically for the active student scope (portal guardian accounts + unlinked student profile guardians, deduped)
+      const scopedStudentIds = new Set(scopedStudents.map((s) => s.userId));
+      const hasScopeFilters = Boolean(hasSessionFilter || hasClassFilter || hasSectionFilter || dateFrom || dateTo);
+      const normalizeGuardianPhone = (val: unknown) => String(val || '').replace(/[^0-9+]/g, '').trim();
+
+      const guardianAccountMap = new Map(guardianUserRows.map((g) => [Number(g.id), g]));
+      const countedGuardianUserIds = new Set<number>();
+      const linkedStudentIds = new Set<number>();
+      const knownGuardianPhones = new Set<string>();
+      const knownGuardianEmails = new Set<string>();
+
+      for (const gl of guardianLinkRows) {
+        if (scopedStudentIds.has(Number(gl.student_user_id))) {
+          const gId = Number(gl.guardian_user_id);
+          countedGuardianUserIds.add(gId);
+          linkedStudentIds.add(Number(gl.student_user_id));
+          const phone = normalizeGuardianPhone(gl.guardian_mobile);
+          const gEmail = String(gl.guardian_email || '').trim().toLowerCase();
+          if (phone) knownGuardianPhones.add(phone);
+          if (gEmail) knownGuardianEmails.add(gEmail);
+        }
+      }
+      if (!hasScopeFilters) {
+        for (const gu of guardianAccountMap.values()) {
+          countedGuardianUserIds.add(Number(gu.id));
+          const phone = normalizeGuardianPhone(gu.mobile);
+          const gEmail = String(gu.email || '').trim().toLowerCase();
+          if (phone) knownGuardianPhones.add(phone);
+          if (gEmail) knownGuardianEmails.add(gEmail);
+        }
+      }
+
+      const unlinkedProfileGuardianKeys = new Set<string>();
+      for (const item of scopedStudents) {
+        if (linkedStudentIds.has(item.userId)) continue;
+        const phone =
+          normalizeGuardianPhone(item.raw.guardian_phone) ||
+          normalizeGuardianPhone(item.raw.father_mobile) ||
+          normalizeGuardianPhone(item.raw.mother_mobile);
+        const gEmail = String(item.raw.guardian_email || '').trim().toLowerCase();
+        const gName = String(item.raw.guardian_name || item.raw.father_name || '').trim().toLowerCase();
+
+        if (phone) {
+          if (!knownGuardianPhones.has(phone)) {
+            knownGuardianPhones.add(phone);
+            unlinkedProfileGuardianKeys.add(`phone:${phone}`);
+          }
+        } else if (gEmail) {
+          if (!knownGuardianEmails.has(gEmail)) {
+            knownGuardianEmails.add(gEmail);
+            unlinkedProfileGuardianKeys.add(`email:${gEmail}`);
+          }
+        } else if (gName) {
+          unlinkedProfileGuardianKeys.add(`student:${item.userId}:${gName}`);
+        }
+      }
+      const totalGuardiansCount = countedGuardianUserIds.size + unlinkedProfileGuardianKeys.size;
+
+      let activeStudentsCount = 0;
+      let inactiveStudentsCount = 0;
+      let newAdmissionsCount = 0;
+      let maleStudentsCount = 0;
+      let femaleStudentsCount = 0;
+      let transferredStudentsCount = 0;
+      let graduatedStudentsCount = 0;
+      let pendingAdmissionsCount = 0;
+
+      for (const item of scopedStudents) {
+        if (item.isActive) activeStudentsCount++;
+        if (item.isInactive) inactiveStudentsCount++;
+        if (dateFrom || dateTo || item.effDate >= thirtyDaysAgo) newAdmissionsCount++;
+        if (item.effGender === 'male') maleStudentsCount++;
+        if (item.effGender === 'female') femaleStudentsCount++;
+        if (item.isTransferred) transferredStudentsCount++;
+        if (item.isGraduated) graduatedStudentsCount++;
+        if (item.isPendingAdmission) pendingAdmissionsCount++;
+      }
+
+      // List-specific refinements (never distort the KPI summary counts)
+      const listFiltered = scopedStudents.filter((item) => {
+        if (gender && gender.toLowerCase() !== 'all' && item.effGender !== gender.toLowerCase()) {
+          return false;
+        }
+        if (admissionStatus && admissionStatus !== 'all' && item.effAdmissionStatus !== admissionStatus) {
+          return false;
+        }
+        if (status && status !== 'all') {
+          if (status === 'archived') {
+            if (!item.isArchived) return false;
+          } else if (status === 'active') {
+            if (!item.isActive) return false;
+          } else if (status === 'inactive') {
+            if (!item.isInactive) return false;
+          } else if (['transferred', 'graduated', 'withdrawn', 'promoted', 'repeated'].includes(status)) {
+            if (item.effStatus !== status) return false;
+          }
+        }
+        if (search) {
+          const haystacks = [
+            item.raw.full_name,
+            item.raw.full_name_en,
+            item.raw.email,
+            item.raw.login_user_id,
+            item.raw.student_code,
+            item.raw.admission_number,
+            item.effRoll,
+            item.raw.guardian_phone,
+            item.raw.father_mobile,
+            item.raw.father_name,
+            item.raw.guardian_name,
+          ];
+          if (!haystacks.some((val) => String(val || '').toLowerCase().includes(search))) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      const formattedStudents = listFiltered.map((item) => {
+        const cls = item.effClassId ? classById.get(item.effClassId) : undefined;
+        const sec = item.effSectionId ? sectionById.get(item.effSectionId) : undefined;
+        const ses = item.effSessionId ? sessionById.get(item.effSessionId) : undefined;
+        const currentClassId = item.raw.sp_class_id !== null && item.raw.sp_class_id !== undefined ? Number(item.raw.sp_class_id) : item.effClassId;
+        const currentSectionId = item.raw.sp_section_id !== null && item.raw.sp_section_id !== undefined ? Number(item.raw.sp_section_id) : item.effSectionId;
+        const currentSessionId = item.raw.sp_session_id !== null && item.raw.sp_session_id !== undefined ? Number(item.raw.sp_session_id) : item.effSessionId;
+
+        return {
+          ...item.raw,
+          roll_number: item.effRoll,
+          class_id: item.effClassId,
+          section_id: item.effSectionId,
+          session_id: item.effSessionId,
+          current_class_id: currentClassId,
+          current_section_id: currentSectionId,
+          current_session_id: currentSessionId,
+          current_roll_number: String(item.raw.sp_roll_number || item.effRoll || ''),
+          current_academic_status: item.spAcademicStatus === 'promoted' ? 'active' : item.spAcademicStatus,
+          enrollment_status: item.effStatus,
+          academic_status: item.effStatus,
+          admission_status: item.effAdmissionStatus,
+          class_name: cls?.name || null,
+          class_code: cls?.code || null,
+          section_name: sec?.name || null,
+          session_name: ses?.name || null,
+        };
+      });
+
       const canViewStudentCredentials = hasRole(req.user, 'super_admin', ...ORG_ADMIN_ROLES, 'academic_admin');
       const students = await Promise.all(
-        rawStudents.map((s) =>
+        formattedStudents.map((s) =>
           attachStudentCredentialFields(
             sanitizeStudentRecordForRole(s, req.user!.primaryRole, settings.fieldPermissions),
             canViewStudentCredentials
@@ -1458,15 +1964,16 @@ export function registerAcademicRoutes(app: Express): void {
 
       res.json({
         stats: {
-          totalStudents: Number(statsRow?.total_students ?? 0),
-          activeStudents: Number(statsRow?.active_students ?? 0),
-          inactiveStudents: Number(statsRow?.inactive_students ?? 0),
-          newAdmissions: Number(statsRow?.new_admissions ?? 0),
-          maleStudents: Number(statsRow?.male_students ?? 0),
-          femaleStudents: Number(statsRow?.female_students ?? 0),
-          transferredStudents: Number(statsRow?.transferred_students ?? 0),
-          graduatedStudents: Number(statsRow?.graduated_students ?? 0),
-          pendingAdmissions: Number(statsRow?.pending_admissions ?? 0),
+          totalStudents: totalStudentsOrgWide,
+          activeStudents: activeStudentsCount,
+          inactiveStudents: inactiveStudentsCount,
+          newAdmissions: newAdmissionsCount,
+          maleStudents: maleStudentsCount,
+          femaleStudents: femaleStudentsCount,
+          transferredStudents: transferredStudentsCount,
+          totalGuardians: totalGuardiansCount,
+          graduatedStudents: graduatedStudentsCount,
+          pendingAdmissions: pendingAdmissionsCount,
         },
         students,
       });
@@ -1596,6 +2103,9 @@ export function registerAcademicRoutes(app: Express): void {
       if (role === 'student' && req.body?.photoUrl) {
         try {
           safePhotoUrl = sanitizeLogoUrl(req.body.photoUrl);
+          if (safePhotoUrl) {
+            safePhotoUrl = await uploadImageToR2(safePhotoUrl, 'student-photos');
+          }
         } catch (err) {
           res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid student photo.' });
           return;
@@ -1615,9 +2125,9 @@ export function registerAcademicRoutes(app: Express): void {
       const createdOutcome = await withTransaction(async (tx) => {
         const loginUserId = isAutoCredRole ? await generateUniqueLoginUserId(orgId, tx) : null;
         const result = await execSql(
-          `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
-          [orgId, fullName, email || null, loginUserId, mobileInput, passwordHash, effectiveUserStatus],
+          `INSERT INTO users (organization_id, full_name, email, login_user_id, mobile, password_hash, status, email_verified, created_by_user_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+          [orgId, fullName, email || null, loginUserId, mobileInput, passwordHash, effectiveUserStatus, req.user!.id],
           tx
         );
         const createdId = result.lastInsertRowid;
@@ -1847,9 +2357,15 @@ export function registerAcademicRoutes(app: Express): void {
         return;
       }
 
-      const requestedRole = req.body?.role !== undefined ? (sanitizeText(req.body.role, 30) as RoleName) : target.primaryRole;
+      const requestedRoleRaw = req.body?.role !== undefined ? sanitizeText(req.body.role, 30) : '';
+      const hasExplicitRoleChange = Boolean(requestedRoleRaw);
+      if (hasExplicitRoleChange && !ALL_ROLES.includes(requestedRoleRaw as RoleName)) {
+        res.status(400).json({ error: 'Invalid role selected.' });
+        return;
+      }
+      const requestedRole: RoleName = hasExplicitRoleChange ? (requestedRoleRaw as RoleName) : target.primaryRole;
       const nextRole: RoleName = hasRole(target, 'org_owner') ? 'org_owner' : requestedRole;
-      if (nextRole !== target.primaryRole && !allowedManagedRoles.includes(nextRole)) {
+      if (hasExplicitRoleChange && nextRole !== target.primaryRole && !allowedManagedRoles.includes(nextRole)) {
         res.status(403).json({ error: 'You do not have permission to assign this role.' });
         return;
       }
@@ -1942,7 +2458,7 @@ export function registerAcademicRoutes(app: Express): void {
             ipAddress: clientIp,
           }, tx);
         }
-        if (nextRole !== target.primaryRole) {
+        if (hasExplicitRoleChange && nextRole !== target.primaryRole) {
           await setUserRole(targetId, nextRole, tx);
           await logAuditEvent({
             organizationId: orgId,
@@ -1982,7 +2498,16 @@ export function registerAcademicRoutes(app: Express): void {
           );
         }
 
-        if (nextRole === 'teacher') {
+        const shouldUpdateTeacherProfile =
+          nextRole === 'teacher' ||
+          (target.roles.includes('teacher') &&
+            (req.body?.employeeCode !== undefined ||
+              req.body?.designation !== undefined ||
+              req.body?.department !== undefined ||
+              req.body?.qualification !== undefined ||
+              req.body?.address !== undefined));
+
+        if (shouldUpdateTeacherProfile) {
           const prev = await queryOne<Record<string, unknown>>('SELECT * FROM teacher_profiles WHERE user_id = ?', [targetId], tx);
           const nextEmpCode = req.body?.employeeCode !== undefined ? sanitizeText(req.body.employeeCode, 40) : String(prev?.employee_code || '');
           const nextDesig = req.body?.designation !== undefined ? sanitizeText(req.body.designation, 80) : String(prev?.designation || '');
@@ -2030,16 +2555,32 @@ export function registerAcademicRoutes(app: Express): void {
             [nextEmpCode, nextDesig, nextDept, nextQual, nextMobile, nextAddress, targetId, orgId],
             tx
           );
-        } else if (target.roles.includes('student')) {
+        } else if (targetIsStudent) {
           const prev = await queryOne<Record<string, unknown>>('SELECT * FROM student_profiles WHERE user_id = ?', [targetId], tx);
-          const nextClassId = req.body?.classId !== undefined ? (req.body.classId ? Number(req.body.classId) : null) : (prev?.class_id ? Number(prev.class_id) : null);
-          const nextSectionId = req.body?.sectionId !== undefined ? (req.body.sectionId ? Number(req.body.sectionId) : null) : (prev?.section_id ? Number(prev.section_id) : null);
-          const nextSessionId = req.body?.sessionId !== undefined ? (req.body.sessionId ? Number(req.body.session_id) : null) : (prev?.session_id ? Number(prev.session_id) : null);
+          const parsePositiveIntOrNull = (val: unknown): number | null => {
+            if (val === null || val === undefined || val === '') return null;
+            const n = Number(val);
+            return Number.isInteger(n) && n > 0 ? n : null;
+          };
+          const nextClassId = req.body?.classId !== undefined ? parsePositiveIntOrNull(req.body.classId) : parsePositiveIntOrNull(prev?.class_id);
+          const rawSectionId = req.body?.sectionId !== undefined ? parsePositiveIntOrNull(req.body.sectionId) : parsePositiveIntOrNull(prev?.section_id);
+          const nextSectionId = nextClassId ? rawSectionId : null;
+          const nextSessionId = req.body?.sessionId !== undefined ? parsePositiveIntOrNull(req.body.sessionId) : parsePositiveIntOrNull(prev?.session_id);
           const requestedEditCode = req.body?.studentCode !== undefined ? sanitizeText(req.body.studentCode, 40) : '';
           if (requestedEditCode && !/^\d+$/.test(requestedEditCode)) {
             throw new Error('Student ID must contain digits only.');
           }
-          const nextStudentCode = requestedEditCode || String(prev?.student_code || '');
+          if (requestedEditCode) {
+            const dupCode = await queryOne<{ id: number }>(
+              'SELECT id FROM student_profiles WHERE organization_id = ? AND student_code = ? AND user_id != ?',
+              [orgId, requestedEditCode, targetId],
+              tx
+            );
+            if (dupCode) {
+              throw new Error(`Student ID "${requestedEditCode}" is already assigned in this institution.`);
+            }
+          }
+          const nextStudentCode = requestedEditCode || String(prev?.student_code || '') || (await generateUniqueStudentCode(orgId, tx));
           const nextAdmissionNumber = req.body?.admissionNumber !== undefined ? (sanitizeText(req.body.admissionNumber, 40) || String(prev?.admission_number || '')) : String(prev?.admission_number || '');
           const nextRoll = req.body?.rollNumber !== undefined ? sanitizeText(req.body.rollNumber, 20) : String(prev?.roll_number || '');
           const nextGuardianPhone = req.body?.guardianPhone !== undefined ? sanitizeText(req.body.guardianPhone, 40) : String(prev?.guardian_phone || '');
@@ -2061,8 +2602,17 @@ export function registerAcademicRoutes(app: Express): void {
           let nextPhotoUrl = String(prev?.photo_url || '');
           if (req.body?.photoUrl !== undefined) {
             nextPhotoUrl = req.body.photoUrl ? sanitizeLogoUrl(req.body.photoUrl) : '';
+            if (nextPhotoUrl && nextPhotoUrl.startsWith('data:image/')) {
+              nextPhotoUrl = await uploadImageToR2(nextPhotoUrl, 'student-photos');
+            }
           }
 
+          if (nextSessionId) {
+            const ses = await queryOne('SELECT id FROM academic_sessions WHERE id = ? AND organization_id = ?', [nextSessionId, orgId], tx);
+            if (!ses) {
+              throw new Error('Selected academic year does not belong to your institution.');
+            }
+          }
           if (nextClassId) {
             const cls = await queryOne('SELECT id FROM classes WHERE id = ? AND organization_id = ?', [nextClassId, orgId], tx);
             if (!cls) {
@@ -2214,66 +2764,84 @@ export function registerAcademicRoutes(app: Express): void {
             }, tx);
           }
 
-          await execSql(
-            `UPDATE student_profiles
-             SET class_id = ?, section_id = ?, session_id = ?, student_code = ?, admission_number = ?, roll_number = ?,
-                 full_name_en = ?, admission_date = ?, admission_status = ?, academic_status = ?,
-                 group_name = ?, shift_name = ?, photo_url = ?, documents_json = ?, is_archived = ?,
-                 guardian_name = ?, guardian_phone = ?, guardian_email = ?, guardian_relation = ?, guardian_address = ?,
-                 present_address = ?, permanent_address = ?, district = ?, upazila = ?, village_area = ?,
-                 father_name = ?, father_mobile = ?, mother_name = ?, mother_mobile = ?,
-                 date_of_birth = ?, gender = ?, blood_group = ?, religion = ?, nationality = ?,
-                 birth_reg_no = ?, previous_institution = ?, emergency_contact = ?, notes = ?, remarks = ?
-             WHERE user_id = ? AND organization_id = ?`,
-            [
-              nextClassId,
-              nextSectionId,
-              nextSessionId,
-              nextStudentCode,
-              nextAdmissionNumber,
-              nextRoll,
-              req.body?.fullNameEn !== undefined ? sanitizeText(req.body.fullNameEn, 120) : String(prev?.full_name_en || ''),
-              req.body?.admissionDate !== undefined && isValidIsoDate(req.body.admissionDate)
-                ? String(req.body.admissionDate).trim()
-                : String(prev?.admission_date || ''),
-              nextAdmissionStatus,
-              nextAcademicStatus,
-              req.body?.groupName !== undefined ? sanitizeText(req.body.groupName, 60) : String(prev?.group_name || ''),
-              req.body?.shiftName !== undefined ? sanitizeText(req.body.shiftName, 60) : String(prev?.shift_name || ''),
-              nextPhotoUrl,
-              req.body?.documentsJson !== undefined && typeof req.body.documentsJson === 'string'
-                ? req.body.documentsJson.slice(0, 800_000)
-                : String(prev?.documents_json || '[]'),
-              nextIsArchived,
-              nextGuardianName,
-              nextGuardianPhone,
-              req.body?.guardianEmail !== undefined ? sanitizeText(req.body.guardianEmail, 160) : String(prev?.guardian_email || ''),
-              req.body?.guardianRelation !== undefined ? sanitizeText(req.body.guardianRelation, 40) : String(prev?.guardian_relation || 'Father'),
-              req.body?.guardianAddress !== undefined ? sanitizeText(req.body.guardianAddress, 240) : String(prev?.guardian_address || ''),
-              nextPresentAddr,
-              req.body?.permanentAddress !== undefined ? sanitizeText(req.body.permanentAddress, 240) : String(prev?.permanent_address || ''),
-              req.body?.district !== undefined ? sanitizeText(req.body.district, 80) : String(prev?.district || ''),
-              req.body?.upazila !== undefined ? sanitizeText(req.body.upazila, 80) : String(prev?.upazila || ''),
-              req.body?.villageArea !== undefined ? sanitizeText(req.body.villageArea, 120) : String(prev?.village_area || ''),
-              req.body?.fatherName !== undefined ? sanitizeText(req.body.fatherName, 120) : String(prev?.father_name || ''),
-              nextFatherMobile,
-              req.body?.motherName !== undefined ? sanitizeText(req.body.motherName, 120) : String(prev?.mother_name || ''),
-              nextMotherMobile,
-              req.body?.dateOfBirth !== undefined ? sanitizeText(req.body.dateOfBirth, 20) : String(prev?.date_of_birth || ''),
-              req.body?.gender !== undefined ? sanitizeText(req.body.gender, 20) : String(prev?.gender || ''),
-              req.body?.bloodGroup !== undefined ? sanitizeText(req.body.bloodGroup, 10) : String(prev?.blood_group || ''),
-              req.body?.religion !== undefined ? sanitizeText(req.body.religion, 40) : String(prev?.religion || ''),
-              req.body?.nationality !== undefined ? sanitizeText(req.body.nationality, 60) : String(prev?.nationality || 'Bangladeshi'),
-              req.body?.birthRegNo !== undefined ? sanitizeText(req.body.birthRegNo, 40) : String(prev?.birth_reg_no || ''),
-              req.body?.previousInstitution !== undefined ? sanitizeText(req.body.previousInstitution, 160) : String(prev?.previous_institution || ''),
-              req.body?.emergencyContact !== undefined ? sanitizeText(req.body.emergencyContact, 40) : String(prev?.emergency_contact || ''),
-              req.body?.notes !== undefined ? sanitizeText(req.body.notes, 500) : String(prev?.notes || ''),
-              req.body?.remarks !== undefined ? sanitizeText(req.body.remarks, 500) : String(prev?.remarks || ''),
-              targetId,
-              orgId,
-            ],
-            tx
-          );
+          const profileValues = [
+            nextClassId,
+            nextSectionId,
+            nextSessionId,
+            nextStudentCode,
+            nextAdmissionNumber,
+            nextRoll,
+            req.body?.fullNameEn !== undefined ? sanitizeText(req.body.fullNameEn, 120) : String(prev?.full_name_en || ''),
+            req.body?.admissionDate !== undefined && isValidIsoDate(req.body.admissionDate)
+              ? String(req.body.admissionDate).trim()
+              : String(prev?.admission_date || ''),
+            nextAdmissionStatus,
+            nextAcademicStatus,
+            req.body?.groupName !== undefined ? sanitizeText(req.body.groupName, 60) : String(prev?.group_name || ''),
+            req.body?.shiftName !== undefined ? sanitizeText(req.body.shiftName, 60) : String(prev?.shift_name || ''),
+            nextPhotoUrl,
+            req.body?.documentsJson !== undefined && typeof req.body.documentsJson === 'string'
+              ? req.body.documentsJson.slice(0, 800_000)
+              : String(prev?.documents_json || '[]'),
+            nextIsArchived,
+            nextGuardianName,
+            nextGuardianPhone,
+            req.body?.guardianEmail !== undefined ? sanitizeText(req.body.guardianEmail, 160) : String(prev?.guardian_email || ''),
+            req.body?.guardianRelation !== undefined ? sanitizeText(req.body.guardianRelation, 40) : String(prev?.guardian_relation || 'Father'),
+            req.body?.guardianAddress !== undefined ? sanitizeText(req.body.guardianAddress, 240) : String(prev?.guardian_address || ''),
+            nextPresentAddr,
+            req.body?.permanentAddress !== undefined ? sanitizeText(req.body.permanentAddress, 240) : String(prev?.permanent_address || ''),
+            req.body?.district !== undefined ? sanitizeText(req.body.district, 80) : String(prev?.district || ''),
+            req.body?.upazila !== undefined ? sanitizeText(req.body.upazila, 80) : String(prev?.upazila || ''),
+            req.body?.villageArea !== undefined ? sanitizeText(req.body.villageArea, 120) : String(prev?.village_area || ''),
+            req.body?.fatherName !== undefined ? sanitizeText(req.body.fatherName, 120) : String(prev?.father_name || ''),
+            nextFatherMobile,
+            req.body?.motherName !== undefined ? sanitizeText(req.body.motherName, 120) : String(prev?.mother_name || ''),
+            nextMotherMobile,
+            req.body?.dateOfBirth !== undefined ? sanitizeText(req.body.dateOfBirth, 20) : String(prev?.date_of_birth || ''),
+            req.body?.gender !== undefined ? sanitizeText(req.body.gender, 20) : String(prev?.gender || ''),
+            req.body?.bloodGroup !== undefined ? sanitizeText(req.body.bloodGroup, 10) : String(prev?.blood_group || ''),
+            req.body?.religion !== undefined ? sanitizeText(req.body.religion, 40) : String(prev?.religion || ''),
+            req.body?.nationality !== undefined ? sanitizeText(req.body.nationality, 60) : String(prev?.nationality || 'Bangladeshi'),
+            req.body?.birthRegNo !== undefined ? sanitizeText(req.body.birthRegNo, 40) : String(prev?.birth_reg_no || ''),
+            req.body?.previousInstitution !== undefined ? sanitizeText(req.body.previousInstitution, 160) : String(prev?.previous_institution || ''),
+            req.body?.emergencyContact !== undefined ? sanitizeText(req.body.emergencyContact, 40) : String(prev?.emergency_contact || ''),
+            req.body?.notes !== undefined ? sanitizeText(req.body.notes, 500) : String(prev?.notes || ''),
+            req.body?.remarks !== undefined ? sanitizeText(req.body.remarks, 500) : String(prev?.remarks || ''),
+          ];
+
+          if (prev) {
+            await execSql(
+              `UPDATE student_profiles
+               SET class_id = ?, section_id = ?, session_id = ?, student_code = ?, admission_number = ?, roll_number = ?,
+                   full_name_en = ?, admission_date = ?, admission_status = ?, academic_status = ?,
+                   group_name = ?, shift_name = ?, photo_url = ?, documents_json = ?, is_archived = ?,
+                   guardian_name = ?, guardian_phone = ?, guardian_email = ?, guardian_relation = ?, guardian_address = ?,
+                   present_address = ?, permanent_address = ?, district = ?, upazila = ?, village_area = ?,
+                   father_name = ?, father_mobile = ?, mother_name = ?, mother_mobile = ?,
+                   date_of_birth = ?, gender = ?, blood_group = ?, religion = ?, nationality = ?,
+                   birth_reg_no = ?, previous_institution = ?, emergency_contact = ?, notes = ?, remarks = ?
+               WHERE user_id = ? AND organization_id = ?`,
+              [...profileValues, targetId, orgId],
+              tx
+            );
+          } else {
+            await execSql(
+              `INSERT INTO student_profiles (
+                 user_id, organization_id,
+                 class_id, section_id, session_id, student_code, admission_number, roll_number,
+                 full_name_en, admission_date, admission_status, academic_status,
+                 group_name, shift_name, photo_url, documents_json, is_archived,
+                 guardian_name, guardian_phone, guardian_email, guardian_relation, guardian_address,
+                 present_address, permanent_address, district, upazila, village_area,
+                 father_name, father_mobile, mother_name, mother_mobile,
+                 date_of_birth, gender, blood_group, religion, nationality,
+                 birth_reg_no, previous_institution, emergency_contact, notes, remarks
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [targetId, orgId, ...profileValues],
+              tx
+            );
+          }
 
           if (rawNewStudentPassword) {
             await execSql(
@@ -2336,9 +2904,15 @@ export function registerAcademicRoutes(app: Express): void {
       res.json({ user: await loadUserById(targetId), message: 'User updated successfully.' });
     } catch (err) {
       console.error('Org update user failed:', err);
-      const message = err instanceof Error && (err.message.includes('does not belong') || err.message.includes('digits only') || err.message.includes('Logo'))
-        ? err.message
-        : 'Failed to update user.';
+      const message =
+        err instanceof Error &&
+        (err.message.includes('does not belong') ||
+          err.message.includes('digits only') ||
+          err.message.includes('already assigned') ||
+          err.message.includes('Logo') ||
+          err.message.includes('Attachment'))
+          ? err.message
+          : 'Failed to update user.';
       res.status(message === 'Failed to update user.' ? 500 : 400).json({ error: message });
     }
   });
@@ -2911,10 +3485,22 @@ export function registerAcademicRoutes(app: Express): void {
         LEFT JOIN sections sec
           ON sec.id = COALESCE(se.section_id, sp.section_id) AND sec.organization_id = u.organization_id
         WHERE u.organization_id = ?
+          AND COALESCE(u.is_deleted, 0) = 0
+          AND COALESCE(sp.is_archived, 0) = 0
           AND u.status = 'active'
-          AND (se.class_id = ? OR (se.id IS NULL AND sp.class_id = ?))
+          AND (
+            se.class_id = ?
+            OR (se.id IS NULL AND sp.class_id = ? AND (sp.session_id IS NULL OR sp.session_id = ?))
+          )
       `;
-      const rosterParams: (string | number | null)[] = [fromSessionId, orgId, orgId, fromClassId, fromClassId];
+      const rosterParams: (string | number | null)[] = [
+        fromSessionId,
+        orgId,
+        orgId,
+        fromClassId,
+        fromClassId,
+        fromSessionId,
+      ];
       if (sectionId) {
         rosterSql += ' AND COALESCE(se.section_id, sp.section_id) = ?';
         rosterParams.push(sectionId);
@@ -2943,9 +3529,11 @@ export function registerAcademicRoutes(app: Express): void {
             grade: string;
             pass_fail: string;
             failed_subject_count: number;
+            merit_rank: number | null;
+            generated_roll_number: string;
             status: string;
           }>(
-            `SELECT student_user_id, total_obtained, total_full, percentage, gpa, grade, pass_fail, failed_subject_count, status
+            `SELECT student_user_id, total_obtained, total_full, percentage, gpa, grade, pass_fail, failed_subject_count, merit_rank, generated_roll_number, status
              FROM results
              WHERE examination_id = ? AND organization_id = ?`,
             [targetExamId, orgId]
@@ -2954,6 +3542,21 @@ export function registerAcademicRoutes(app: Express): void {
 
       const resultMap = new Map(results.map((r) => [Number(r.student_user_id), r]));
       const rules = settings.promotionRules;
+
+      // Compute rank-based roll order for passed students when exam is selected/published
+      const passedSorted = [...results]
+        .filter((r) => r.pass_fail === 'Pass')
+        .sort(
+          (a, b) =>
+            Number(a.merit_rank ?? 999999) - Number(b.merit_rank ?? 999999) ||
+            Number(b.total_obtained) - Number(a.total_obtained) ||
+            Number(b.gpa) - Number(a.gpa)
+        );
+      const passedRankRollMap = new Map<number, string>();
+      passedSorted.forEach((r, idx) => {
+        const gen = String(r.generated_roll_number || '').trim();
+        passedRankRollMap.set(Number(r.student_user_id), gen || String(idx + 1));
+      });
 
       const existingPromotions = toSessionId
         ? await queryAll<{
@@ -3018,6 +3621,13 @@ export function registerAcademicRoutes(app: Express): void {
           ? (eligible ? 'promoted' : 'repeated')
           : 'promoted';
 
+        const generatedRoll = String(resRow?.generated_roll_number || '').trim();
+        const suggestedRoll =
+          generatedRoll ||
+          (selectedExam?.approval_status === 'published' && resRow?.pass_fail === 'Pass'
+            ? passedRankRollMap.get(Number(s.user_id)) || s.roll_number || ''
+            : s.roll_number || '');
+
         return {
           ...s,
           student_user_id: Number(s.user_id),
@@ -3029,6 +3639,9 @@ export function registerAcademicRoutes(app: Express): void {
           passFail: resRow?.pass_fail || 'No Result',
           failedSubjectCount: resRow ? Number(resRow.failed_subject_count || 0) : 0,
           resultStatus: resRow?.status || 'none',
+          merit_rank: resRow?.merit_rank ?? null,
+          generated_roll_number: generatedRoll,
+          suggested_roll_number: suggestedRoll,
           eligible,
           eligibilityReason,
           suggestedDecision,
@@ -3258,9 +3871,17 @@ export function registerAcademicRoutes(app: Express): void {
             tx
           );
 
-          // Create next session enrollment & update active profile for promoted/repeated
-          if (decision === 'promoted' || decision === 'repeated') {
-            const finalSectionForNew = decision === 'promoted' ? targetSectionId : (targetSectionId ?? fromSectionId);
+          // ONLY promoted students move to toSessionId/targetClassId;
+          // repeated (failed) students MUST remain in their previous class and academic session.
+          const finalSectionForRecord =
+            decision === 'promoted'
+              ? targetSectionId
+              : decision === 'repeated'
+                ? fromSectionId
+                : (targetSectionId ?? fromSectionId);
+          const finalRollForRecord = decision === 'promoted' ? nextRoll : prevRoll;
+
+          if (decision === 'promoted') {
             await execSql(
               `INSERT INTO student_enrollments (organization_id, student_user_id, session_id, class_id, section_id, roll_number, status)
                VALUES (?, ?, ?, ?, ?, ?, 'active')
@@ -3269,22 +3890,30 @@ export function registerAcademicRoutes(app: Express): void {
                  section_id = excluded.section_id,
                  roll_number = excluded.roll_number,
                  status = 'active'`,
-              [orgId, studentUserId, toSessionId, targetClassId, finalSectionForNew, nextRoll],
+              [orgId, studentUserId, toSessionId, targetClassId, finalSectionForRecord, finalRollForRecord],
               tx
             );
             await execSql(
               `UPDATE student_profiles
                SET session_id = ?, class_id = ?, section_id = ?, roll_number = ?, academic_status = 'active'
                WHERE user_id = ? AND organization_id = ?`,
-              [toSessionId, targetClassId, finalSectionForNew, nextRoll, studentUserId, orgId],
+              [toSessionId, targetClassId, finalSectionForRecord, finalRollForRecord, studentUserId, orgId],
+              tx
+            );
+          } else if (decision === 'repeated') {
+            await execSql(
+              `UPDATE student_profiles
+               SET session_id = ?, class_id = ?, section_id = ?, roll_number = ?, academic_status = 'active'
+               WHERE user_id = ? AND organization_id = ?`,
+              [fromSessionId, fromClassId, fromSectionId, prevRoll, studentUserId, orgId],
               tx
             );
           } else {
             await execSql(
               `UPDATE student_profiles
-               SET academic_status = ?
+               SET session_id = ?, class_id = ?, section_id = ?, academic_status = ?
                WHERE user_id = ? AND organization_id = ?`,
-              [decision, studentUserId, orgId],
+              [fromSessionId, fromClassId, fromSectionId, decision, studentUserId, orgId],
               tx
             );
           }
@@ -3323,8 +3952,8 @@ export function registerAcademicRoutes(app: Express): void {
               fromClassId,
               targetClassId,
               fromSectionId,
-              decision === 'promoted' ? targetSectionId : (targetSectionId ?? fromSectionId),
-              nextRoll,
+              finalSectionForRecord,
+              finalRollForRecord,
               selectedExam?.id ?? null,
               resRow ? Number(resRow.total_obtained) : null,
               resRow ? Number(resRow.percentage) : null,
@@ -3497,8 +4126,24 @@ export function registerAcademicRoutes(app: Express): void {
       }
 
       await withTransaction(async (tx) => {
+        const fromEnroll = await queryOne<{ section_id: number | null; roll_number: string }>(
+          'SELECT section_id, roll_number FROM student_enrollments WHERE organization_id = ? AND student_user_id = ? AND session_id = ?',
+          [orgId, existing.student_user_id, existing.from_session_id],
+          tx
+        );
+
         const finalSectionForNew =
-          nextDecision === 'promoted' ? targetSectionId : (targetSectionId ?? existing.from_section_id);
+          nextDecision === 'promoted'
+            ? targetSectionId
+            : nextDecision === 'repeated'
+              ? (fromEnroll?.section_id ?? existing.from_section_id ?? null)
+              : (targetSectionId ?? existing.from_section_id);
+        const finalRollForRecord =
+          nextDecision === 'promoted'
+            ? nextRoll
+            : nextDecision === 'repeated'
+              ? (fromEnroll?.roll_number || nextRoll)
+              : nextRoll;
 
         await execSql(
           `UPDATE promotion_records
@@ -3515,7 +4160,7 @@ export function registerAcademicRoutes(app: Express): void {
             nextDecision,
             targetClassId,
             finalSectionForNew,
-            nextRoll,
+            finalRollForRecord,
             isOverride,
             nextDecision === 'promoted' ? overrideReason : '',
             req.user!.id,
@@ -3526,14 +4171,22 @@ export function registerAcademicRoutes(app: Express): void {
         );
 
         await execSql(
-          `UPDATE student_enrollments
-           SET status = ?
-           WHERE organization_id = ? AND student_user_id = ? AND session_id = ?`,
-          [nextDecision, orgId, existing.student_user_id, existing.from_session_id],
+          `INSERT INTO student_enrollments (organization_id, student_user_id, session_id, class_id, section_id, roll_number, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(organization_id, student_user_id, session_id) DO UPDATE SET status = excluded.status`,
+          [
+            orgId,
+            existing.student_user_id,
+            existing.from_session_id,
+            existing.from_class_id,
+            fromEnroll?.section_id ?? existing.from_section_id ?? null,
+            fromEnroll?.roll_number || finalRollForRecord,
+            nextDecision,
+          ],
           tx
         );
 
-        if (nextDecision === 'promoted' || nextDecision === 'repeated') {
+        if (nextDecision === 'promoted') {
           await execSql(
             `INSERT INTO student_enrollments (organization_id, student_user_id, session_id, class_id, section_id, roll_number, status)
              VALUES (?, ?, ?, ?, ?, ?, 'active')
@@ -3542,14 +4195,34 @@ export function registerAcademicRoutes(app: Express): void {
                section_id = excluded.section_id,
                roll_number = excluded.roll_number,
                status = 'active'`,
-            [orgId, existing.student_user_id, existing.to_session_id, targetClassId, finalSectionForNew, nextRoll],
+            [orgId, existing.student_user_id, existing.to_session_id, targetClassId, finalSectionForNew, finalRollForRecord],
             tx
           );
           await execSql(
             `UPDATE student_profiles
              SET session_id = ?, class_id = ?, section_id = ?, roll_number = ?, academic_status = 'active'
              WHERE user_id = ? AND organization_id = ?`,
-            [existing.to_session_id, targetClassId, finalSectionForNew, nextRoll, existing.student_user_id, orgId],
+            [existing.to_session_id, targetClassId, finalSectionForNew, finalRollForRecord, existing.student_user_id, orgId],
+            tx
+          );
+        } else if (nextDecision === 'repeated') {
+          await execSql(
+            'DELETE FROM student_enrollments WHERE organization_id = ? AND student_user_id = ? AND session_id = ?',
+            [orgId, existing.student_user_id, existing.to_session_id],
+            tx
+          );
+          await execSql(
+            `UPDATE student_profiles
+             SET session_id = ?, class_id = ?, section_id = ?, roll_number = ?, academic_status = 'active'
+             WHERE user_id = ? AND organization_id = ?`,
+            [
+              existing.from_session_id,
+              existing.from_class_id,
+              fromEnroll?.section_id ?? existing.from_section_id ?? null,
+              finalRollForRecord,
+              existing.student_user_id,
+              orgId,
+            ],
             tx
           );
         } else {
@@ -3925,19 +4598,27 @@ export function registerAcademicRoutes(app: Express): void {
       const requestedStudentUserId = req.query.studentUserId ? Number(req.query.studentUserId) : null;
 
       const baseSelect = `
-        SELECT u.id, u.full_name, u.email, u.status,
+        SELECT u.id, u.full_name, COALESCE(u.email, '') as email, u.status,
                sp.student_code, sp.admission_number, sp.roll_number,
                sp.academic_status, sp.is_archived,
                COALESCE(NULLIF(sp.admission_date, ''), sp.enrollment_date) as admission_date,
                c.name as class_name, sec.name as section_name, ses.name as session_name
         FROM users u
-        JOIN user_roles ur ON ur.user_id = u.id
-        JOIN roles r ON r.id = ur.role_id AND r.name = 'student'
-        JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
+        JOIN student_profiles sp ON sp.user_id = u.id
         LEFT JOIN classes c ON c.id = sp.class_id
         LEFT JOIN sections sec ON sec.id = sp.section_id
         LEFT JOIN academic_sessions ses ON ses.id = sp.session_id
-        WHERE u.organization_id = ?
+        WHERE COALESCE(u.organization_id, sp.organization_id) = ?
+          AND COALESCE(u.is_deleted, 0) = 0
+          AND (
+            EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.name = 'student')
+            OR LOWER(TRIM(COALESCE(u.persistent_role, ''))) = 'student'
+            OR NOT EXISTS (
+              SELECT 1 FROM user_roles ur2 JOIN roles r2 ON r2.id = ur2.role_id
+              WHERE ur2.user_id = u.id
+                AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+            )
+          )
       `;
 
       let matches: Array<Record<string, unknown>> = [];

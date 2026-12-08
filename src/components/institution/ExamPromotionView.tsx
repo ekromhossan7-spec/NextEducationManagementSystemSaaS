@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   Pencil,
   Printer,
+  RefreshCw,
   RotateCcw,
   ShieldAlert,
   Square,
@@ -179,7 +180,7 @@ export function ExamPromotionView({
           decision: st.suggestedDecision || (st.eligible ? 'promoted' : 'repeated'),
           toClassId: form.toClassId,
           toSectionId: '',
-          toRollNumber: st.roll_number || '',
+          toRollNumber: st.suggested_roll_number || st.generated_roll_number || st.roll_number || '',
           overrideReason: '',
         }))
       );
@@ -188,6 +189,28 @@ export function ExamPromotionView({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleGenerateRollsByRank = () => {
+    setCandidates((prev) => {
+      const passedIndices = prev
+        .map((c, idx) => ({ c, idx }))
+        .filter(({ c }) => c.passFail === 'Pass' || c.decision === 'promoted')
+        .sort(
+          (a, b) =>
+            Number(a.c.merit_rank ?? 999999) - Number(b.c.merit_rank ?? 999999) ||
+            Number(b.c.total_obtained ?? 0) - Number(a.c.total_obtained ?? 0) ||
+            Number(b.c.gpa ?? 0) - Number(a.c.gpa ?? 0)
+        );
+      const nextRollMap = new Map<number, string>();
+      passedIndices.forEach(({ idx }, rankIdx) => {
+        nextRollMap.set(idx, String(rankIdx + 1));
+      });
+      return prev.map((c, idx) =>
+        nextRollMap.has(idx) ? { ...c, toRollNumber: nextRollMap.get(idx)! } : c
+      );
+    });
+    addToast('success', 'Roll numbers generated', 'Assigned sequential roll numbers based on merit ranking.');
   };
 
   const handleSelectEligibleOnly = () => {
@@ -575,6 +598,14 @@ export function ExamPromotionView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={handleGenerateRollsByRank}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Auto-Generate Rolls by Rank</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleSelectEligibleOnly}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded cursor-pointer"
                 >
@@ -716,16 +747,20 @@ export function ExamPromotionView({
                           )}
                         </td>
                         <td className="px-3 py-2">
-                          <input
-                            type="text"
-                            value={st.toRollNumber}
-                            onChange={(e) => {
-                              const next = [...candidates];
-                              next[idx] = { ...st, toRollNumber: e.target.value };
-                              setCandidates(next);
-                            }}
-                            className="w-16 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
-                          />
+                          {st.decision === 'promoted' ? (
+                            <input
+                              type="text"
+                              value={st.toRollNumber}
+                              onChange={(e) => {
+                                const next = [...candidates];
+                                next[idx] = { ...st, toRollNumber: e.target.value };
+                                setCandidates(next);
+                              }}
+                              className="w-16 px-2 py-1 border border-slate-300 rounded font-mono bg-white"
+                            />
+                          ) : (
+                            <span className="font-mono text-slate-500">{st.roll_number || '—'}</span>
+                          )}
                         </td>
                         <td className="px-3 py-2">
                           {needsOverride ? (
@@ -1127,22 +1162,20 @@ export function ExamPromotionView({
               </select>
             </div>
 
-            {(editForm.decision === 'promoted' || editForm.decision === 'repeated') && (
+            {editForm.decision === 'promoted' ? (
               <div className="grid sm:grid-cols-3 gap-3">
-                {editForm.decision === 'promoted' && (
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Target Class</label>
-                    <select
-                      value={editForm.toClassId}
-                      onChange={(e) => setEditForm({ ...editForm, toClassId: e.target.value, toSectionId: '' })}
-                      className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
-                    >
-                      {classes.map((c) => (
-                        <option key={c.id} value={String(c.id)}>{c.name}</option>
-                      ))}
-                    </select>
-                  </div>
-                )}
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Target Class</label>
+                  <select
+                    value={editForm.toClassId}
+                    onChange={(e) => setEditForm({ ...editForm, toClassId: e.target.value, toSectionId: '' })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white"
+                  >
+                    {classes.map((c) => (
+                      <option key={c.id} value={String(c.id)}>{c.name}</option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Target Section</label>
                   <select
@@ -1152,10 +1185,7 @@ export function ExamPromotionView({
                   >
                     <option value="">No / Default Section</option>
                     {sections
-                      .filter((s) =>
-                        String(s.class_id) ===
-                        (editForm.decision === 'promoted' ? editForm.toClassId : String(editingRecord.from_class_id))
-                      )
+                      .filter((s) => String(s.class_id) === editForm.toClassId)
                       .map((sec) => (
                         <option key={sec.id} value={String(sec.id)}>{sec.name}</option>
                       ))}
@@ -1171,7 +1201,11 @@ export function ExamPromotionView({
                   />
                 </div>
               </div>
-            )}
+            ) : editForm.decision === 'repeated' ? (
+              <div className="bg-amber-50 border border-amber-200 rounded-md px-3 py-2 text-xs text-amber-800">
+                Retained students remain in <strong>{editingRecord.from_class_name}</strong> ({editingRecord.from_session_name}) and are not moved to {editingRecord.to_session_name}.
+              </div>
+            ) : null}
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
