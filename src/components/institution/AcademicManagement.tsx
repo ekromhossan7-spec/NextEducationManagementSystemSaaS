@@ -1510,7 +1510,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                           setEditingClass(c);
                           const assignedIds = (c.subject_ids && c.subject_ids.length > 0)
                             ? c.subject_ids
-                            : assignments.filter((a) => a.class_id === c.id).map((a) => a.subject_id);
+                            : classSubjects.filter((a) => a.class_id === c.id).map((a) => a.subject_id);
                           setClassForm({
                             name: c.name,
                             code: c.code,
