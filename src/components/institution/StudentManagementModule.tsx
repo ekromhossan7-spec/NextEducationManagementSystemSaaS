@@ -2739,9 +2739,9 @@ export function StudentManagementModule() {
             setSaving(false);
           }
         }}
-        title="Delete Student Account"
-        message={`Remove ${deleteTarget?.full_name}? Linked academic history is preserved cleanly when results or enrollments exist.`}
-        confirmLabel="Remove Student"
+        title="Permanently Delete Student Record"
+        message={`Are you sure you want to permanently delete ${deleteTarget?.full_name}? This action will permanently remove all associated records including profiles, exam results, marks, attendance, promotions, enrollments, financial dues, guardian links, and portal credentials from the system. This cannot be undone.`}
+        confirmLabel="Permanently Delete"
         destructive
         loading={saving}
       />

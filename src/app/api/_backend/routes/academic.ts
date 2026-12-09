@@ -3258,11 +3258,26 @@ export function registerAcademicRoutes(app: Express): void {
         queryOne<{ c: number }>('SELECT COUNT(*) as c FROM payment_transactions WHERE student_user_id = ? OR collected_by_user_id = ?', [targetId, targetId]),
       ]);
       const hasLinked = linkedChecks.some((r) => Number(r?.c ?? 0) > 0);
+      const isStudentAccount = hasRole(target, 'student');
       await withTransaction(async (tx) => {
+        if (isStudentAccount) {
+          await execSql('DELETE FROM payment_transactions WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM student_fee_dues WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM assignment_submissions WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM online_exam_attempts WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM marks WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM results WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM student_attendance WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM promotion_records WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM student_subjects WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM student_enrollments WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM guardian_links WHERE student_user_id = ?', [targetId], tx);
+          await execSql('DELETE FROM student_profiles WHERE user_id = ?', [targetId], tx);
+        }
         await execSql('DELETE FROM sessions WHERE user_id = ?', [targetId], tx);
         await execSql('DELETE FROM user_roles WHERE user_id = ?', [targetId], tx);
         await execSql('DELETE FROM ui_customization_permissions WHERE user_id = ?', [targetId], tx);
-        if (hasLinked) {
+        if (hasLinked && !isStudentAccount) {
           await execSql(
             `UPDATE users SET is_deleted = 1, deleted_at = datetime('now'), status = 'inactive', email = NULL, login_user_id = NULL, password_hash = '!DELETED!', updated_at = datetime('now') WHERE id = ? AND organization_id = ?`,
             [targetId, orgId],
