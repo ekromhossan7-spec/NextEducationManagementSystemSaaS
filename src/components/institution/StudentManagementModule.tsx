@@ -110,6 +110,16 @@ interface StudentCredentialsPreview {
   className: string;
 }
 
+function isSafeImageSrc(url: unknown): url is string {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return (
+    /^https?:\/\//i.test(trimmed) ||
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed) ||
+    trimmed.startsWith('/')
+  );
+}
+
 function createClientReadablePassword(length = 10): string {
   const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
   const lower = 'abcdefghijkmnopqrstuvwxyz';
@@ -1387,18 +1397,25 @@ export function StudentManagementModule() {
                     </td>
                     {visibleColumns.photo && (
                       <td className="px-3 py-3">
-                        {st.photo_url ? (
+                        {st.photo_url && isSafeImageSrc(st.photo_url) ? (
                           <img
                             src={st.photo_url}
                             alt={st.full_name}
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                              const fallback = e.currentTarget.nextElementSibling as HTMLElement;
+                              if (fallback) fallback.style.display = 'flex';
+                            }}
                             className="w-8 h-8 rounded-full object-cover border border-slate-200 bg-white"
                           />
-                        ) : (
-                          <div className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 font-bold text-xs flex items-center justify-center">
-                            {(st.full_name || 'S')[0].toUpperCase()}
-                          </div>
-                        )}
+                        ) : null}
+                        <div
+                          className="w-8 h-8 rounded-full bg-slate-200 text-slate-700 font-bold text-xs items-center justify-center"
+                          style={{ display: st.photo_url && isSafeImageSrc(st.photo_url) ? 'none' : 'flex' }}
+                        >
+                          {(st.full_name || 'S')[0].toUpperCase()}
+                        </div>
                       </td>
                     )}
                     {visibleColumns.studentCode && (

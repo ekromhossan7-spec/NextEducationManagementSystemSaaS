@@ -581,13 +581,20 @@ export function AttendanceModule() {
                             src={student.photoUrl}
                             alt={student.fullName}
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                              const fallback = e.currentTarget.nextElementSibling as HTMLElement;
+                              if (fallback) fallback.style.display = 'flex';
+                            }}
                             className="w-full h-full object-cover"
                           />
-                        ) : (
-                          <span className="text-xs font-mono font-semibold text-slate-600 tabular-nums">
-                            {student.rollNumber || String(index + 1).padStart(2, '0')}
-                          </span>
-                        )}
+                        ) : null}
+                        <span
+                          className="text-xs font-mono font-semibold text-slate-600 tabular-nums items-center justify-center w-full h-full"
+                          style={{ display: student.photoUrl ? 'none' : 'flex' }}
+                        >
+                          {student.rollNumber || '01'}
+                        </span>
                       </div>
 
                       <div className="min-w-0">
