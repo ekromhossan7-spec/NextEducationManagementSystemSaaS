@@ -8,6 +8,7 @@ import { useAuth } from '../../context/AuthContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import type { CsvColumnDef } from '../../lib/csv';
 import { downloadTabulationSheetPdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 import type {
   AcademicSessionRecord,
   ClassRecord,
@@ -171,7 +172,12 @@ export function ExamTabulationView({ sessions, classes, sections, exams }: ExamT
               />
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() =>
+                  printReportContent({
+                    landscape: true,
+                    onFallbackPdf: () => downloadTabulationSheetPdf(tabulation),
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -260,14 +266,23 @@ export function ExamTabulationView({ sessions, classes, sections, exams }: ExamT
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
                       <th className="px-3 py-2.5 whitespace-nowrap">Roll</th>
                       <th className="px-3 py-2.5 whitespace-nowrap min-w-[160px]">Student</th>
-                      {tabulation.subjects.map((sub) => (
-                        <th key={sub.subject_id} className="px-3 py-2.5 text-center whitespace-nowrap">
-                          <div>{sub.subject_name}</div>
-                          <div className="text-[10px] font-mono text-slate-400 font-normal">
-                            Full {sub.full_marks} · Pass {sub.pass_marks}
-                          </div>
-                        </th>
-                      ))}
+                      {tabulation.subjects.map((sub) => {
+                        const isOpt =
+                          Boolean(sub.is_optional) || String(sub.subject_type || '').toLowerCase() === 'optional';
+                        return (
+                          <th key={sub.subject_id} className="px-3 py-2.5 text-center whitespace-nowrap">
+                            <div>
+                              {sub.subject_name}
+                              {isOpt && (
+                                <span className="ml-1 text-[10px] font-semibold text-indigo-700">[4th]</span>
+                              )}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-400 font-normal">
+                              Full {sub.full_marks} · Pass {sub.pass_marks}
+                            </div>
+                          </th>
+                        );
+                      })}
                       <th className="px-3 py-2.5 text-right whitespace-nowrap">Total</th>
                       <th className="px-3 py-2.5 text-right whitespace-nowrap">%</th>
                       <th className="px-3 py-2.5 text-right whitespace-nowrap">GPA</th>
@@ -321,7 +336,12 @@ export function ExamTabulationView({ sessions, classes, sections, exams }: ExamT
                           {Number(st.percentage || 0).toFixed(1)}%
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono font-semibold text-blue-700 tabular-nums whitespace-nowrap">
-                          {Number(st.gpa || 0).toFixed(2)}
+                          <div>{Number(st.gpa || 0).toFixed(2)}</div>
+                          {Number(st.optional_bonus_gpa || 0) > 0 && (
+                            <div className="text-[10px] font-normal text-indigo-700">
+                              +{Number(st.optional_bonus_gpa).toFixed(2)} opt
+                            </div>
+                          )}
                         </td>
                         <td className="px-3 py-2.5 text-center font-mono font-semibold text-slate-900 whitespace-nowrap">
                           {st.grade}

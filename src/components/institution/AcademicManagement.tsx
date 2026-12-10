@@ -31,6 +31,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useUiConfig } from '../../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import type { CsvColumnDef } from '../../lib/csv';
+import { downloadCredentialsSlipPdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 import type {
   AcademicSessionRecord,
   ClassRecord,
@@ -4370,7 +4372,31 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printReportContent({
+                      onFallbackPdf: () =>
+                        downloadCredentialsSlipPdf({
+                          organizationName:
+                            generatedCredentials.organizationName || user?.organizationName || 'Educational Institution',
+                          title: generatedCredentials.studentCode
+                            ? 'Student Portal Access Slip'
+                            : 'Staff Portal Access Slip',
+                          subtitle:
+                            'Share or copy these login credentials. Sign in with this User ID (or email) and generated password.',
+                          fullName: generatedCredentials.fullName,
+                          roleOrClassLabel: generatedCredentials.studentCode ? 'Class' : 'Assigned Role',
+                          roleOrClassValue: generatedCredentials.studentCode
+                            ? generatedCredentials.className || 'Assigned'
+                            : generatedCredentials.roleDisplay || generatedCredentials.role || 'Staff',
+                          studentCode: generatedCredentials.studentCode,
+                          admissionNumber: generatedCredentials.admissionNumber,
+                          employeeCode: generatedCredentials.employeeCode,
+                          email: generatedCredentials.email,
+                          loginUserId: generatedCredentials.loginUserId,
+                          temporaryPassword: generatedCredentials.temporaryPassword,
+                        }),
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />

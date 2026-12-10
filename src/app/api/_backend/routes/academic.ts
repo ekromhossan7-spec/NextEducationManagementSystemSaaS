@@ -2341,7 +2341,24 @@ export function registerAcademicRoutes(app: Express): void {
           createdAdmissionNumber =
             sanitizeText(req.body?.admissionNumber, 40) ||
             `${admPrefix}${new Date().getFullYear()}-${String(createdId).padStart(4, '0')}`;
-          const rollNumber = sanitizeText(req.body?.rollNumber, 20) || String(createdId);
+          let rollNumber = sanitizeText(req.body?.rollNumber, 20);
+          if (!rollNumber && classId) {
+            const existingRolls = await queryAll<{ roll_number: string }>(
+              'SELECT roll_number FROM student_profiles WHERE organization_id = ? AND class_id = ?',
+              [orgId, classId],
+              tx
+            );
+            let maxNum = 0;
+            for (const r of existingRolls) {
+              const num = parseInt(r.roll_number, 10);
+              if (!isNaN(num) && num > maxNum) {
+                maxNum = num;
+              }
+            }
+            rollNumber = String(maxNum + 1);
+          } else if (!rollNumber) {
+            rollNumber = String(createdId);
+          }
           const admissionDate = isValidIsoDate(req.body?.admissionDate) ? String(req.body.admissionDate).trim() : getTodayIsoDate();
           const admStatusRaw = sanitizeText(req.body?.admissionStatus, 20).toLowerCase();
           const admissionStatus = ['approved', 'pending', 'rejected'].includes(admStatusRaw)
@@ -3548,21 +3565,35 @@ export function registerAcademicRoutes(app: Express): void {
 
       const enrolledIds = new Set(
         studentSubjects
-          .filter((s) => String(s.status) === 'enrolled')
+          .filter((s) => String(s.status) !== 'dropped')
+          .map((s) => Number(s.subject_id))
+      );
+      const optionalIds = new Set(
+        studentSubjects
+          .filter((s) => Number(s.is_optional || 0) === 1 && String(s.status) !== 'dropped')
           .map((s) => Number(s.subject_id))
       );
       const hasSpecificRecords = studentSubjects.length > 0;
 
-      const subjects = classSubjects.map((cs) => ({
-        ...cs,
-        enrolled: hasSpecificRecords ? enrolledIds.has(Number(cs.id)) : true,
-      }));
+      const subjects = classSubjects.map((cs) => {
+        const subId = Number(cs.id);
+        const isOptional =
+          optionalIds.size > 0
+            ? optionalIds.has(subId)
+            : String(cs.subject_type || 'compulsory').toLowerCase() === 'optional';
+        return {
+          ...cs,
+          enrolled: hasSpecificRecords ? enrolledIds.has(subId) : true,
+          is_optional: isOptional,
+        };
+      });
 
       res.json({
         classId,
         sessionId,
         classSubjects,
         enrolledSubjectIds: hasSpecificRecords ? Array.from(enrolledIds) : classSubjects.map((cs) => Number(cs.id)),
+        optionalSubjectIds: Array.from(optionalIds),
         subjects,
       });
     } catch (err) {
@@ -3595,6 +3626,16 @@ export function registerAcademicRoutes(app: Express): void {
       const subjectIds: number[] = Array.isArray(req.body?.subjectIds)
         ? req.body.subjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
         : [];
+      const optionalSubjectIds = new Set<number>(
+        Array.isArray(req.body?.optionalSubjectIds)
+          ? req.body.optionalSubjectIds.map(Number).filter((n: number) => Number.isInteger(n) && n > 0)
+          : req.body?.optionalSubjectId
+            ? [Number(req.body.optionalSubjectId)].filter((n) => Number.isInteger(n) && n > 0)
+            : []
+      );
+      for (const optId of optionalSubjectIds) {
+        if (!subjectIds.includes(optId)) subjectIds.push(optId);
+      }
 
       // Validate subjects belong to the class
       const validClassSubjects = await queryAll<{ subject_id: number }>(
@@ -3612,17 +3653,22 @@ export function registerAcademicRoutes(app: Express): void {
 
         for (const sId of subjectIds) {
           if (allowedSubjectIds.has(sId)) {
+            const isOpt = optionalSubjectIds.has(sId) ? 1 : 0;
             await execSql(
-              `INSERT INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, status)
-               VALUES (?, ?, ?, ?, ?, 'enrolled')`,
-              [orgId, studentUserId, sessionId, classId, sId],
+              `INSERT INTO student_subjects (organization_id, student_user_id, session_id, class_id, subject_id, is_optional, status)
+               VALUES (?, ?, ?, ?, ?, ?, 'enrolled')`,
+              [orgId, studentUserId, sessionId, classId, sId, isOpt],
               tx
             );
           }
         }
       });
 
-      res.json({ message: 'Student subjects updated successfully.', enrolledSubjectIds: subjectIds });
+      res.json({
+        message: 'Student subjects updated successfully.',
+        enrolledSubjectIds: subjectIds,
+        optionalSubjectIds: Array.from(optionalSubjectIds),
+      });
     } catch (err) {
       console.error('Update student subjects failed:', err);
       res.status(500).json({ error: 'Failed to update student subjects.' });

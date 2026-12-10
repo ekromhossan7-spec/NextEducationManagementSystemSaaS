@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Download, Printer, X } from 'lucide-react';
 import { downloadTableReportPdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 
 export interface PrintReportColumn {
   key: string;
@@ -55,6 +56,7 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const printRootRef = useRef<HTMLDivElement>(null);
 
   if (!isOpen) return null;
 
@@ -93,6 +95,7 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 overflow-y-auto print:static print:bg-white print:p-0">
       <div
+        ref={printRootRef}
         id="print-report-root"
         className="bg-white w-full max-w-5xl rounded-lg border border-slate-200 max-h-[92vh] overflow-y-auto print:max-h-none print:border-0 print:w-full"
       >
@@ -113,7 +116,12 @@ export const PrintReportModal: React.FC<PrintReportModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() =>
+                printReportContent({
+                  targetElement: printRootRef.current,
+                  onFallbackPdf: handleDownloadPdf,
+                })
+              }
               className="px-3.5 py-2 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-4 h-4" />

@@ -390,6 +390,8 @@ export interface ExaminationSubjectRecord {
   theory_full_marks?: number;
   practical_full_marks?: number;
   has_practical?: number;
+  is_optional?: number | boolean;
+  subject_type?: string;
   exam_date: string;
 }
 
@@ -431,6 +433,8 @@ export interface ResultSubjectMark {
   theory_full_marks?: number;
   practical_full_marks?: number;
   has_practical?: number;
+  is_optional?: number | boolean;
+  subject_type?: string;
   source_type?: 'manual' | 'online' | 'csv' | string;
   remarks?: string;
   subject_grade?: string;
@@ -462,6 +466,8 @@ export interface ResultRecord {
   total_full: number;
   percentage: number;
   gpa: number;
+  base_gpa?: number | null;
+  optional_bonus_gpa?: number;
   grade: string;
   pass_fail: 'Pass' | 'Fail';
   failed_subject_count?: number;
@@ -552,6 +558,8 @@ export interface TabulationStudentRow {
   total_full: number;
   percentage: number;
   gpa: number;
+  base_gpa?: number | null;
+  optional_bonus_gpa?: number;
   grade: string;
   pass_fail: 'Pass' | 'Fail';
   failed_subject_count: number;

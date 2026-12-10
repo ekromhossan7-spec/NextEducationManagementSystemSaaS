@@ -43,6 +43,8 @@ import { useUiConfig } from '../../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import { exportToCsv, type CsvColumnDef } from '../../lib/csv';
 import { exportToExcelXls } from '../../lib/excel';
+import { downloadCredentialsSlipPdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 import type {
   AcademicSessionRecord,
   ClassRecord,
@@ -2842,7 +2844,25 @@ export function StudentManagementModule() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printReportContent({
+                      onFallbackPdf: () =>
+                        downloadCredentialsSlipPdf({
+                          organizationName:
+                            generatedCredentials.organizationName || user?.organizationName || 'Educational Institution',
+                          title: 'Student Portal Access Slip',
+                          subtitle:
+                            'Share these login details with the student or guardian. The temporary password can be changed after signing in.',
+                          fullName: generatedCredentials.fullName,
+                          roleOrClassLabel: 'Class',
+                          roleOrClassValue: generatedCredentials.className || 'Assigned',
+                          studentCode: generatedCredentials.studentCode,
+                          admissionNumber: generatedCredentials.admissionNumber,
+                          loginUserId: generatedCredentials.loginUserId,
+                          temporaryPassword: generatedCredentials.temporaryPassword,
+                        }),
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />

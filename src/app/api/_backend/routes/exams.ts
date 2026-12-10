@@ -22,6 +22,16 @@ function evaluateGrade(percentage: number, scale: GradingRule[]): { grade: strin
   return { grade: 'F', gpa: 0.0 };
 }
 
+function evaluateGradeFromGpa(gpa: number, scale: GradingRule[]): string {
+  const sorted = [...scale].sort((a, b) => Number(b.gpa) - Number(a.gpa));
+  for (const rule of sorted) {
+    if (gpa >= Number(rule.gpa)) {
+      return rule.grade;
+    }
+  }
+  return 'F';
+}
+
 async function isTeacherAssignedToSubject(
   orgId: number,
   teacherUserId: number,
@@ -84,8 +94,19 @@ export async function recalculateExamResults(
   if (!exam) return;
 
   const settings = await getInstitutionSettings(orgId, executor);
-  const examSubjects = await queryAll<{ subject_id: number; full_marks: number; pass_marks: number }>(
-    'SELECT subject_id, full_marks, pass_marks FROM examination_subjects WHERE examination_id = ? AND organization_id = ?',
+  const examSubjects = await queryAll<{
+    subject_id: number;
+    full_marks: number;
+    pass_marks: number;
+    es_is_optional: number;
+    subject_type: string;
+  }>(
+    `SELECT es.subject_id, es.full_marks, es.pass_marks,
+            COALESCE(es.is_optional, 0) as es_is_optional,
+            COALESCE(sub.subject_type, 'compulsory') as subject_type
+     FROM examination_subjects es
+     JOIN subjects sub ON sub.id = es.subject_id
+     WHERE es.examination_id = ? AND es.organization_id = ?`,
     [examinationId, orgId],
     executor
   );
@@ -137,15 +158,33 @@ export async function recalculateExamResults(
     executor
   );
 
-  const allMarks = await queryAll<{ student_user_id: number; subject_id: number; obtained_marks: number }>(
-    'SELECT student_user_id, subject_id, obtained_marks FROM marks WHERE examination_id = ? AND organization_id = ?',
-    [examinationId, orgId],
-    executor
-  );
+  const [allMarks, studentSubjectRows] = await Promise.all([
+    queryAll<{ student_user_id: number; subject_id: number; obtained_marks: number }>(
+      'SELECT student_user_id, subject_id, obtained_marks FROM marks WHERE examination_id = ? AND organization_id = ?',
+      [examinationId, orgId],
+      executor
+    ),
+    queryAll<{ student_user_id: number; subject_id: number; is_optional: number; status: string }>(
+      `SELECT student_user_id, subject_id, COALESCE(is_optional, 0) as is_optional, status
+       FROM student_subjects
+       WHERE organization_id = ? AND session_id = ? AND class_id = ?`,
+      [orgId, exam.session_id, exam.class_id],
+      executor
+    ),
+  ]);
 
   const marksMap = new Map<string, number>();
   for (const m of allMarks) {
     marksMap.set(`${m.student_user_id}:${m.subject_id}`, Number(m.obtained_marks));
+  }
+
+  const studentOptionalMap = new Map<number, Set<number>>();
+  for (const ss of studentSubjectRows) {
+    if (Number(ss.is_optional || 0) === 1 && ss.status !== 'dropped') {
+      const sid = Number(ss.student_user_id);
+      if (!studentOptionalMap.has(sid)) studentOptionalMap.set(sid, new Set());
+      studentOptionalMap.get(sid)!.add(Number(ss.subject_id));
+    }
   }
 
   const computed: Array<{
@@ -156,6 +195,8 @@ export async function recalculateExamResults(
     totalFull: number;
     percentage: number;
     gpa: number;
+    baseGpa: number;
+    optionalBonusGpa: number;
     grade: string;
     passFail: 'Pass' | 'Fail';
     failedSubjectCount: number;
@@ -163,12 +204,56 @@ export async function recalculateExamResults(
 
   for (const st of students) {
     const sid = Number(st.student_user_id);
-    let totalObtained = 0;
-    let totalFull = 0;
-    let gpaSum = 0;
-    let failedSubjectCount = 0;
+    const stuOptSet = studentOptionalMap.get(sid);
+    const hasPerStudentOptional = Boolean(stuOptSet && stuOptSet.size > 0);
+
+    const compulsorySubs: typeof examSubjects = [];
+    const optionalSubs: typeof examSubjects = [];
 
     for (const sub of examSubjects) {
+      const isOptionalForStudent = hasPerStudentOptional
+        ? stuOptSet!.has(Number(sub.subject_id))
+        : Number(sub.es_is_optional || 0) === 1 ||
+          String(sub.subject_type || 'compulsory').toLowerCase() === 'optional';
+      if (isOptionalForStudent) {
+        optionalSubs.push(sub);
+      } else {
+        compulsorySubs.push(sub);
+      }
+    }
+
+    // Fallback safeguard if all subjects were tagged optional so compulsory denominator is never zero
+    const effectiveCompulsory = compulsorySubs.length > 0 ? compulsorySubs : examSubjects;
+    const effectiveOptional = compulsorySubs.length > 0 ? optionalSubs : [];
+
+    let totalObtained = 0;
+    let totalFull = 0;
+    let compulsoryObtained = 0;
+    let compulsoryFull = 0;
+    let compulsoryGpaSum = 0;
+    let compulsoryFailedCount = 0;
+
+    for (const sub of effectiveCompulsory) {
+      const full = Number(sub.full_marks);
+      const pass = Number(sub.pass_marks);
+      const obtained = marksMap.get(`${sid}:${sub.subject_id}`) ?? 0;
+      totalObtained += obtained;
+      totalFull += full;
+      compulsoryObtained += obtained;
+      compulsoryFull += full;
+
+      const subPercent = full > 0 ? (obtained / full) * 100 : 0;
+      if (obtained < pass) {
+        compulsoryFailedCount++;
+      } else {
+        const subGrade = evaluateGrade(subPercent, settings.gradingScale);
+        compulsoryGpaSum += subGrade.gpa;
+      }
+    }
+
+    // 4th (Optional) subject bonus: max(0, 4th_GP - 2.00); failure ('F') awards 0.00 bonus & never fails overall exam
+    let optionalBonusPoints = 0;
+    for (const sub of effectiveOptional) {
       const full = Number(sub.full_marks);
       const pass = Number(sub.pass_marks);
       const obtained = marksMap.get(`${sid}:${sub.subject_id}`) ?? 0;
@@ -176,18 +261,30 @@ export async function recalculateExamResults(
       totalFull += full;
 
       const subPercent = full > 0 ? (obtained / full) * 100 : 0;
-      if (obtained < pass) {
-        failedSubjectCount++;
-      } else {
+      if (obtained >= pass) {
         const subGrade = evaluateGrade(subPercent, settings.gradingScale);
-        gpaSum += subGrade.gpa;
+        optionalBonusPoints += Math.max(0, Number((subGrade.gpa - 2.0).toFixed(2)));
       }
     }
 
+    const compulsoryPercent = compulsoryFull > 0 ? Number(((compulsoryObtained / compulsoryFull) * 100).toFixed(2)) : 0;
     const overallPercent = totalFull > 0 ? Number(((totalObtained / totalFull) * 100).toFixed(2)) : 0;
-    const passedOverall = failedSubjectCount === 0 && overallPercent >= settings.passingPercentage;
-    const avgGpa = passedOverall && examSubjects.length > 0 ? Number((gpaSum / examSubjects.length).toFixed(2)) : 0.0;
-    const finalGrade = passedOverall ? evaluateGrade(overallPercent, settings.gradingScale).grade : 'F';
+    const passedOverall = compulsoryFailedCount === 0 && compulsoryPercent >= settings.passingPercentage;
+
+    const compulsoryCount = effectiveCompulsory.length;
+    const baseGpa =
+      passedOverall && compulsoryCount > 0
+        ? Math.max(0.0, Math.min(5.0, Number((compulsoryGpaSum / compulsoryCount).toFixed(2))))
+        : 0.0;
+    const effectiveBonus = passedOverall ? Number(optionalBonusPoints.toFixed(2)) : 0.0;
+    const rawFinalGpa =
+      passedOverall && compulsoryCount > 0
+        ? (compulsoryGpaSum + effectiveBonus) / compulsoryCount
+        : 0.0;
+    const finalGpa = passedOverall
+      ? Math.max(0.0, Math.min(5.0, Number(rawFinalGpa.toFixed(2))))
+      : 0.0;
+    const finalGrade = passedOverall ? evaluateGradeFromGpa(finalGpa, settings.gradingScale) : 'F';
 
     computed.push({
       studentUserId: sid,
@@ -196,10 +293,12 @@ export async function recalculateExamResults(
       totalObtained: Number(totalObtained.toFixed(2)),
       totalFull: Number(totalFull.toFixed(2)),
       percentage: overallPercent,
-      gpa: avgGpa,
+      gpa: finalGpa,
+      baseGpa,
+      optionalBonusGpa: effectiveBonus,
       grade: finalGrade,
       passFail: passedOverall ? 'Pass' : 'Fail',
-      failedSubjectCount,
+      failedSubjectCount: compulsoryFailedCount,
     });
   }
 
@@ -236,9 +335,9 @@ export async function recalculateExamResults(
     await execSql(
       `INSERT INTO results (
          organization_id, examination_id, student_user_id, section_id, roll_number_snapshot, generated_roll_number,
-         total_obtained, total_full, percentage, gpa, grade, pass_fail,
+         total_obtained, total_full, percentage, gpa, base_gpa, optional_bonus_gpa, grade, pass_fail,
          failed_subject_count, total_subjects, merit_rank, status, published_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(examination_id, student_user_id) DO UPDATE SET
          section_id = COALESCE(excluded.section_id, results.section_id),
          roll_number_snapshot = CASE WHEN excluded.roll_number_snapshot != '' THEN excluded.roll_number_snapshot ELSE results.roll_number_snapshot END,
@@ -250,6 +349,8 @@ export async function recalculateExamResults(
          total_full = excluded.total_full,
          percentage = excluded.percentage,
          gpa = excluded.gpa,
+         base_gpa = excluded.base_gpa,
+         optional_bonus_gpa = excluded.optional_bonus_gpa,
          grade = excluded.grade,
          pass_fail = excluded.pass_fail,
          failed_subject_count = excluded.failed_subject_count,
@@ -268,6 +369,8 @@ export async function recalculateExamResults(
         row.totalFull,
         row.percentage,
         row.gpa,
+        row.baseGpa,
+        row.optionalBonusGpa,
         row.grade,
         row.passFail,
         row.failedSubjectCount,
@@ -413,6 +516,8 @@ export function registerExamRoutes(app: Express): void {
 
         const subRows = await queryAll<Record<string, unknown>>(
           `SELECT es.*, sub.name as subject_name, sub.code as subject_code,
+                  COALESCE(sub.subject_type, 'compulsory') as subject_type,
+                  CASE WHEN COALESCE(es.is_optional, 0) = 1 OR LOWER(COALESCE(sub.subject_type, 'compulsory')) = 'optional' THEN 1 ELSE 0 END as is_optional,
                   (SELECT COUNT(*) FROM online_exam_questions q WHERE q.examination_id = es.examination_id AND q.subject_id = es.subject_id) as question_count
            FROM examination_subjects es
            JOIN examinations ex ON ex.id = es.examination_id
@@ -488,6 +593,7 @@ export function registerExamRoutes(app: Express): void {
         theoryFull: number;
         practicalFull: number;
         hasPractical: number;
+        isOptional: number | null;
         examDate: string;
       }> = [];
 
@@ -519,6 +625,7 @@ export function registerExamRoutes(app: Express): void {
           theoryFull,
           practicalFull,
           hasPractical,
+          isOptional: s.isOptional !== undefined ? (s.isOptional ? 1 : 0) : null,
           examDate: sanitizeText(s.examDate, 20),
         });
       }
@@ -552,11 +659,20 @@ export function registerExamRoutes(app: Express): void {
 
         if (validatedSubjects.length > 0) {
           for (const s of validatedSubjects) {
+            let isOpt = s.isOptional;
+            if (isOpt === null) {
+              const subRow = await queryOne<{ subject_type: string }>(
+                'SELECT subject_type FROM subjects WHERE id = ? AND organization_id = ?',
+                [s.subjectId, orgId],
+                tx
+              );
+              isOpt = String(subRow?.subject_type || '').toLowerCase() === 'optional' ? 1 : 0;
+            }
             await execSql(
               `INSERT OR IGNORE INTO examination_subjects (
                  organization_id, examination_id, subject_id, full_marks, pass_marks,
-                 theory_full_marks, practical_full_marks, has_practical, exam_date
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 theory_full_marks, practical_full_marks, has_practical, is_optional, exam_date
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 orgId,
                 createdExamId,
@@ -566,25 +682,30 @@ export function registerExamRoutes(app: Express): void {
                 s.theoryFull,
                 s.practicalFull,
                 s.hasPractical,
+                isOpt,
                 s.examDate,
               ],
               tx
             );
           }
         } else {
-          const assigned = await queryAll<{ subject_id: number; pass_marks: number }>(
-            'SELECT subject_id, pass_marks FROM class_subjects WHERE organization_id = ? AND class_id = ?',
+          const assigned = await queryAll<{ subject_id: number; pass_marks: number; subject_type: string }>(
+            `SELECT cs.subject_id, cs.pass_marks, COALESCE(sub.subject_type, 'compulsory') as subject_type
+             FROM class_subjects cs
+             JOIN subjects sub ON sub.id = cs.subject_id
+             WHERE cs.organization_id = ? AND cs.class_id = ?`,
             [orgId, classId],
             tx
           );
           for (const a of assigned) {
             const passVal = Math.min(100, Math.max(0, Number(a.pass_marks ?? 33)));
+            const isOpt = String(a.subject_type || '').toLowerCase() === 'optional' ? 1 : 0;
             await execSql(
               `INSERT OR IGNORE INTO examination_subjects (
                  organization_id, examination_id, subject_id, full_marks, pass_marks,
-                 theory_full_marks, practical_full_marks, has_practical
-               ) VALUES (?, ?, ?, 100, ?, 100, 0, 0)`,
-              [orgId, createdExamId, a.subject_id, passVal],
+                 theory_full_marks, practical_full_marks, has_practical, is_optional
+               ) VALUES (?, ?, ?, 100, ?, 100, 0, 0, ?)`,
+              [orgId, createdExamId, a.subject_id, passVal, isOpt],
               tx
             );
           }
@@ -839,8 +960,14 @@ export function registerExamRoutes(app: Express): void {
       const passMarks = Number(req.body?.passMarks ?? 33);
       const examDate = sanitizeText(req.body?.examDate, 20);
 
-      const exam = await queryOne('SELECT id FROM examinations WHERE id = ? AND organization_id = ?', [examinationId, orgId]);
-      const subj = await queryOne('SELECT id FROM subjects WHERE id = ? AND organization_id = ?', [subjectId, orgId]);
+      const exam = await queryOne<{ id: number; approval_status: string }>(
+        'SELECT id, approval_status FROM examinations WHERE id = ? AND organization_id = ?',
+        [examinationId, orgId]
+      );
+      const subj = await queryOne<{ id: number; subject_type: string }>(
+        'SELECT id, COALESCE(subject_type, \'compulsory\') as subject_type FROM subjects WHERE id = ? AND organization_id = ?',
+        [subjectId, orgId]
+      );
       if (!exam || !subj) {
         res.status(400).json({ error: 'Valid examination and subject are required.' });
         return;
@@ -858,20 +985,36 @@ export function registerExamRoutes(app: Express): void {
         return;
       }
 
+      const isOptional =
+        req.body?.isOptional !== undefined
+          ? req.body.isOptional
+            ? 1
+            : 0
+          : String(subj.subject_type || 'compulsory').toLowerCase() === 'optional'
+            ? 1
+            : 0;
+
       await execSql(
         `INSERT INTO examination_subjects (
            organization_id, examination_id, subject_id, full_marks, pass_marks,
-           theory_full_marks, practical_full_marks, has_practical, exam_date
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           theory_full_marks, practical_full_marks, has_practical, is_optional, exam_date
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(examination_id, subject_id) DO UPDATE SET
            full_marks = excluded.full_marks,
            pass_marks = excluded.pass_marks,
            theory_full_marks = excluded.theory_full_marks,
            practical_full_marks = excluded.practical_full_marks,
            has_practical = excluded.has_practical,
+           is_optional = excluded.is_optional,
            exam_date = excluded.exam_date`,
-        [orgId, examinationId, subjectId, fullMarks, passMarks, theoryFullMarks, practicalFullMarks, hasPractical, examDate]
+        [orgId, examinationId, subjectId, fullMarks, passMarks, theoryFullMarks, practicalFullMarks, hasPractical, isOptional, examDate]
       );
+
+      if (exam.approval_status !== 'published') {
+        const resultStage: 'draft' | 'approved' | 'published' =
+          exam.approval_status === 'approved' ? 'approved' : 'draft';
+        await recalculateExamResults(orgId, examinationId, resultStage);
+      }
 
       res.status(201).json({ message: 'Examination subject saved.' });
     } catch (err) {
@@ -1981,7 +2124,16 @@ export function registerExamRoutes(app: Express): void {
       }
 
       let teacherSubjectClause = '';
-      const params: Array<string | number> = [studentUserId, orgId, studentUserId, orgId, orgId, examinationId];
+      const params: Array<string | number> = [
+        studentUserId,
+        orgId,
+        studentUserId,
+        orgId,
+        studentUserId,
+        studentUserId,
+        orgId,
+        examinationId,
+      ];
       if (isTeacherOnly) {
         teacherSubjectClause = ` AND EXISTS (
           SELECT 1 FROM class_subjects cs
@@ -1999,6 +2151,29 @@ export function registerExamRoutes(app: Express): void {
            es.subject_id,
            sub.name as subject_name,
            sub.code as subject_code,
+           COALESCE(sub.subject_type, 'compulsory') as subject_type,
+           CASE
+             WHEN EXISTS (
+               SELECT 1 FROM student_subjects ss
+               WHERE ss.organization_id = es.organization_id
+                 AND ss.student_user_id = ?
+                 AND ss.session_id = ex.session_id
+                 AND ss.class_id = ex.class_id
+                 AND COALESCE(ss.is_optional, 0) = 1
+                 AND ss.status != 'dropped'
+             ) THEN COALESCE((
+               SELECT MAX(COALESCE(ss2.is_optional, 0))
+               FROM student_subjects ss2
+               WHERE ss2.organization_id = es.organization_id
+                 AND ss2.student_user_id = ?
+                 AND ss2.session_id = ex.session_id
+                 AND ss2.class_id = ex.class_id
+                 AND ss2.subject_id = es.subject_id
+                 AND ss2.status != 'dropped'
+             ), 0)
+             WHEN COALESCE(es.is_optional, 0) = 1 OR LOWER(COALESCE(sub.subject_type, 'compulsory')) = 'optional' THEN 1
+             ELSE 0
+           END as is_optional,
            es.full_marks,
            es.pass_marks,
            es.theory_full_marks,
@@ -2016,13 +2191,14 @@ export function registerExamRoutes(app: Express): void {
            oa.status as online_attempt_status,
            oa.total_score as online_score
          FROM examination_subjects es
+         JOIN examinations ex ON ex.id = es.examination_id
          JOIN subjects sub ON sub.id = es.subject_id
          LEFT JOIN marks m ON m.examination_id = es.examination_id AND m.subject_id = es.subject_id
            AND m.student_user_id = ? AND m.organization_id = ?
          LEFT JOIN online_exam_attempts oa ON oa.examination_id = es.examination_id AND oa.subject_id = es.subject_id
            AND oa.student_user_id = ? AND oa.organization_id = ?
          WHERE es.organization_id = ? AND es.examination_id = ?${teacherSubjectClause}
-         ORDER BY sub.name ASC`,
+         ORDER BY is_optional ASC, sub.name ASC`,
         params
       );
 
@@ -2283,11 +2459,12 @@ export function registerExamRoutes(app: Express): void {
       const exam = await queryOne<{
         id: number;
         name: string;
+        category: string;
         approval_status: string;
         class_id: number;
         session_id: number;
       }>(
-        'SELECT id, name, approval_status, class_id, session_id FROM examinations WHERE id = ? AND organization_id = ?',
+        'SELECT id, name, category, approval_status, class_id, session_id FROM examinations WHERE id = ? AND organization_id = ?',
         [examinationId, orgId]
       );
       if (!exam) {
@@ -2311,30 +2488,35 @@ export function registerExamRoutes(app: Express): void {
         await recalculateExamResults(orgId, examinationId, resultTargetStatus, tx);
 
         if (targetStage === 'published') {
-          const generatedRows = await queryAll<{ student_user_id: number; generated_roll_number: string }>(
-            `SELECT student_user_id, generated_roll_number
-             FROM results
-             WHERE examination_id = ? AND organization_id = ? AND pass_fail = 'Pass' AND COALESCE(generated_roll_number, '') != ''`,
-            [examinationId, orgId],
-            tx
-          );
-          for (const gr of generatedRows) {
-            const nextRoll = String(gr.generated_roll_number).trim();
-            if (!nextRoll) continue;
-            await execSql(
-              `UPDATE student_enrollments
-               SET roll_number = ?
-               WHERE organization_id = ? AND student_user_id = ? AND session_id = ? AND class_id = ?`,
-              [nextRoll, orgId, Number(gr.student_user_id), Number(exam.session_id), Number(exam.class_id)],
+          const examCategory = String(exam.category || '').toLowerCase();
+          const isAnnualOrFinal = examCategory.includes('annual') || examCategory.includes('final');
+
+          if (isAnnualOrFinal) {
+            const generatedRows = await queryAll<{ student_user_id: number; generated_roll_number: string }>(
+              `SELECT student_user_id, generated_roll_number
+               FROM results
+               WHERE examination_id = ? AND organization_id = ? AND pass_fail = 'Pass' AND COALESCE(generated_roll_number, '') != ''`,
+              [examinationId, orgId],
               tx
             );
-            await execSql(
-              `UPDATE student_profiles
-               SET roll_number = ?
-               WHERE organization_id = ? AND user_id = ? AND class_id = ? AND (session_id IS NULL OR session_id = ?)`,
-              [nextRoll, orgId, Number(gr.student_user_id), Number(exam.class_id), Number(exam.session_id)],
-              tx
-            );
+            for (const gr of generatedRows) {
+              const nextRoll = String(gr.generated_roll_number).trim();
+              if (!nextRoll) continue;
+              await execSql(
+                `UPDATE student_enrollments
+                 SET roll_number = ?
+                 WHERE organization_id = ? AND student_user_id = ? AND session_id = ? AND class_id = ?`,
+                [nextRoll, orgId, Number(gr.student_user_id), Number(exam.session_id), Number(exam.class_id)],
+                tx
+              );
+              await execSql(
+                `UPDATE student_profiles
+                 SET roll_number = ?
+                 WHERE organization_id = ? AND user_id = ? AND class_id = ? AND (session_id IS NULL OR session_id = ?)`,
+                [nextRoll, orgId, Number(gr.student_user_id), Number(exam.class_id), Number(exam.session_id)],
+                tx
+              );
+            }
           }
         }
 
@@ -2725,12 +2907,36 @@ export function registerExamRoutes(app: Express): void {
              m.examination_id, m.student_user_id, m.subject_id, m.obtained_marks,
              m.theory_marks, m.practical_marks, COALESCE(m.source_type, 'manual') as source_type,
              sub.name as subject_name, sub.code as subject_code,
-             es.full_marks, es.pass_marks, es.theory_full_marks, es.practical_full_marks, es.has_practical
+             COALESCE(sub.subject_type, 'compulsory') as subject_type,
+             es.full_marks, es.pass_marks, es.theory_full_marks, es.practical_full_marks, es.has_practical,
+             CASE
+               WHEN EXISTS (
+                 SELECT 1 FROM student_subjects ss
+                 WHERE ss.organization_id = m.organization_id
+                   AND ss.student_user_id = m.student_user_id
+                   AND ss.session_id = e.session_id
+                   AND ss.class_id = e.class_id
+                   AND COALESCE(ss.is_optional, 0) = 1
+                   AND ss.status != 'dropped'
+               ) THEN COALESCE((
+                 SELECT MAX(COALESCE(ss2.is_optional, 0))
+                 FROM student_subjects ss2
+                 WHERE ss2.organization_id = m.organization_id
+                   AND ss2.student_user_id = m.student_user_id
+                   AND ss2.session_id = e.session_id
+                   AND ss2.class_id = e.class_id
+                   AND ss2.subject_id = m.subject_id
+                   AND ss2.status != 'dropped'
+               ), 0)
+               WHEN COALESCE(es.is_optional, 0) = 1 OR LOWER(COALESCE(sub.subject_type, 'compulsory')) = 'optional' THEN 1
+               ELSE 0
+             END as is_optional
            FROM marks m
+           JOIN examinations e ON e.id = m.examination_id
            JOIN subjects sub ON sub.id = m.subject_id
            LEFT JOIN examination_subjects es ON es.examination_id = m.examination_id AND es.subject_id = m.subject_id
            WHERE m.organization_id = ? AND m.examination_id IN (${ePl}) AND m.student_user_id IN (${sPl})${onlyPublishedMarks}
-           ORDER BY sub.name ASC`,
+           ORDER BY is_optional ASC, sub.name ASC`,
           [orgId, ...examIds, ...studentIds]
         );
         subjectMarks = {};
@@ -2743,6 +2949,7 @@ export function registerExamRoutes(app: Express): void {
           const ev = passedSub ? evaluateGrade(pct, settings.gradingScale) : { grade: 'F', gpa: 0.0 };
           const enriched = {
             ...row,
+            is_optional: Number(row.is_optional || 0) === 1,
             subject_grade: ev.grade,
             subject_gpa: ev.gpa,
             subject_pass_fail: passedSub ? 'Pass' : 'Fail',
@@ -2826,11 +3033,13 @@ export function registerExamRoutes(app: Express): void {
         getInstitutionSettings(orgId),
         queryAll<Record<string, unknown>>(
           `SELECT es.subject_id, es.full_marks, es.pass_marks, es.theory_full_marks, es.practical_full_marks, es.has_practical,
+                  COALESCE(sub.subject_type, 'compulsory') as subject_type,
+                  CASE WHEN COALESCE(es.is_optional, 0) = 1 OR LOWER(COALESCE(sub.subject_type, 'compulsory')) = 'optional' THEN 1 ELSE 0 END as is_optional,
                   sub.name as subject_name, sub.code as subject_code
            FROM examination_subjects es
            JOIN subjects sub ON sub.id = es.subject_id
            WHERE es.organization_id = ? AND es.examination_id = ?
-           ORDER BY sub.name ASC`,
+           ORDER BY is_optional ASC, sub.name ASC`,
           [orgId, examinationId]
         ),
         queryAll<Record<string, unknown>>(
@@ -3041,9 +3250,33 @@ export function registerExamRoutes(app: Express): void {
              es.examination_id, es.subject_id, es.full_marks, es.pass_marks,
              es.theory_full_marks, es.practical_full_marks, es.has_practical,
              sub.name as subject_name, sub.code as subject_code,
+             COALESCE(sub.subject_type, 'compulsory') as subject_type,
+             CASE
+               WHEN EXISTS (
+                 SELECT 1 FROM student_subjects ss
+                 WHERE ss.organization_id = es.organization_id
+                   AND ss.student_user_id = ?
+                   AND ss.session_id = e.session_id
+                   AND ss.class_id = e.class_id
+                   AND COALESCE(ss.is_optional, 0) = 1
+                   AND ss.status != 'dropped'
+               ) THEN COALESCE((
+                 SELECT MAX(COALESCE(ss2.is_optional, 0))
+                 FROM student_subjects ss2
+                 WHERE ss2.organization_id = es.organization_id
+                   AND ss2.student_user_id = ?
+                   AND ss2.session_id = e.session_id
+                   AND ss2.class_id = e.class_id
+                   AND ss2.subject_id = es.subject_id
+                   AND ss2.status != 'dropped'
+               ), 0)
+               WHEN COALESCE(es.is_optional, 0) = 1 OR LOWER(COALESCE(sub.subject_type, 'compulsory')) = 'optional' THEN 1
+               ELSE 0
+             END as is_optional,
              COALESCE(m.obtained_marks, 0) as obtained_marks,
              m.theory_marks, m.practical_marks, COALESCE(m.source_type, 'manual') as source_type
            FROM examination_subjects es
+           JOIN examinations e ON e.id = es.examination_id
            JOIN subjects sub ON sub.id = es.subject_id
            LEFT JOIN marks m ON m.examination_id = es.examination_id
              AND m.subject_id = es.subject_id
@@ -3051,8 +3284,8 @@ export function registerExamRoutes(app: Express): void {
              AND m.organization_id = es.organization_id
              AND m.status = 'published'
            WHERE es.organization_id = ? AND es.examination_id IN (${pl})
-           ORDER BY sub.name ASC`,
-          [studentId, orgId, ...examIds]
+           ORDER BY is_optional ASC, sub.name ASC`,
+          [studentId, studentId, studentId, orgId, ...examIds]
         );
         subjectMarksByExam = {};
         for (const row of rows) {
@@ -3066,6 +3299,7 @@ export function registerExamRoutes(app: Express): void {
           if (!subjectMarksByExam[eid]) subjectMarksByExam[eid] = [];
           subjectMarksByExam[eid].push({
             ...row,
+            is_optional: Number(row.is_optional || 0) === 1,
             subject_grade: ev.grade,
             subject_gpa: ev.gpa,
             subject_pass_fail: passedSub ? 'Pass' : 'Fail',
@@ -3203,8 +3437,11 @@ export function registerExamRoutes(app: Express): void {
       const summary = Array.from(byStudent.values()).map((s) => {
         const finalPercentage = s.weightSum > 0 ? Number((s.weightedScoreSum / s.weightSum).toFixed(2)) : 0;
         const passed = !s.failedAnyExam && finalPercentage >= settings.passingPercentage;
-        const finalGpa = passed && s.weightSum > 0 ? Number((s.weightedGpaSum / s.weightSum).toFixed(2)) : 0.0;
-        const finalGrade = passed ? evaluateGrade(finalPercentage, settings.gradingScale).grade : 'F';
+        const finalGpa =
+          passed && s.weightSum > 0
+            ? Math.max(0.0, Math.min(5.0, Number((s.weightedGpaSum / s.weightSum).toFixed(2))))
+            : 0.0;
+        const finalGrade = passed ? evaluateGradeFromGpa(finalGpa, settings.gradingScale) : 'F';
         return {
           student_user_id: s.student_user_id,
           student_name: s.student_name,
@@ -3611,17 +3848,41 @@ export async function buildStudentAcademicHistory(
       `SELECT es.examination_id, es.subject_id, es.full_marks, es.pass_marks,
               es.theory_full_marks, es.practical_full_marks, es.has_practical,
               sub.name as subject_name, sub.code as subject_code,
+              COALESCE(sub.subject_type, 'compulsory') as subject_type,
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM student_subjects ss
+                  WHERE ss.organization_id = es.organization_id
+                    AND ss.student_user_id = ?
+                    AND ss.session_id = e.session_id
+                    AND ss.class_id = e.class_id
+                    AND COALESCE(ss.is_optional, 0) = 1
+                    AND ss.status != 'dropped'
+                ) THEN COALESCE((
+                  SELECT MAX(COALESCE(ss2.is_optional, 0))
+                  FROM student_subjects ss2
+                  WHERE ss2.organization_id = es.organization_id
+                    AND ss2.student_user_id = ?
+                    AND ss2.session_id = e.session_id
+                    AND ss2.class_id = e.class_id
+                    AND ss2.subject_id = es.subject_id
+                    AND ss2.status != 'dropped'
+                ), 0)
+                WHEN COALESCE(es.is_optional, 0) = 1 OR LOWER(COALESCE(sub.subject_type, 'compulsory')) = 'optional' THEN 1
+                ELSE 0
+              END as is_optional,
               COALESCE(m.obtained_marks, 0) as obtained_marks,
               m.theory_marks, m.practical_marks, COALESCE(m.source_type, 'manual') as source_type
        FROM examination_subjects es
+       JOIN examinations e ON e.id = es.examination_id
        JOIN subjects sub ON sub.id = es.subject_id
        LEFT JOIN marks m ON m.examination_id = es.examination_id
          AND m.subject_id = es.subject_id
          AND m.student_user_id = ?
          AND m.organization_id = es.organization_id${markVisibilityClause}
        WHERE es.organization_id = ? AND es.examination_id IN (${pl})
-       ORDER BY sub.name ASC`,
-      [studentUserId, orgId, ...examIds]
+       ORDER BY is_optional ASC, sub.name ASC`,
+      [studentUserId, studentUserId, studentUserId, orgId, ...examIds]
     );
     for (const row of markRows) {
       const full = Number(row.full_marks || 100);
@@ -3634,6 +3895,7 @@ export async function buildStudentAcademicHistory(
       if (!subjectMarksByExam[eid]) subjectMarksByExam[eid] = [];
       subjectMarksByExam[eid].push({
         ...row,
+        is_optional: Number(row.is_optional || 0) === 1,
         subject_grade: ev.grade,
         subject_gpa: ev.gpa,
         subject_pass_fail: passedSub ? 'Pass' : 'Fail',

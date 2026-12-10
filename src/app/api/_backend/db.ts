@@ -375,7 +375,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v16_2026_12_08_student_dashboard_integrity';
+const SCHEMA_VERSION = 'v17_2026_12_09_optional_subject_gpa';
 
 async function loadOrCreatePersistedCipherKey(): Promise<void> {
   if ((getRuntimeEnvVar('SESSION_SECRET') || getRuntimeEnvVar('TURSO_AUTH_TOKEN') || '').trim()) return;
@@ -683,6 +683,7 @@ export async function initializeDatabase(): Promise<void> {
         session_id INTEGER REFERENCES academic_sessions(id) ON DELETE CASCADE,
         class_id INTEGER NOT NULL REFERENCES classes(id) ON DELETE CASCADE,
         subject_id INTEGER NOT NULL REFERENCES subjects(id) ON DELETE CASCADE,
+        is_optional INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'dropped', 'completed')),
         created_at TEXT NOT NULL DEFAULT (datetime('now')),
         UNIQUE (organization_id, student_user_id, session_id, class_id, subject_id)
@@ -747,6 +748,7 @@ export async function initializeDatabase(): Promise<void> {
         theory_full_marks REAL DEFAULT NULL,
         practical_full_marks REAL NOT NULL DEFAULT 0,
         has_practical INTEGER NOT NULL DEFAULT 0,
+        is_optional INTEGER NOT NULL DEFAULT 0,
         exam_date TEXT DEFAULT '',
         UNIQUE (examination_id, subject_id)
       );
@@ -825,6 +827,8 @@ export async function initializeDatabase(): Promise<void> {
         total_full REAL NOT NULL DEFAULT 0,
         percentage REAL NOT NULL DEFAULT 0,
         gpa REAL NOT NULL DEFAULT 0,
+        base_gpa REAL DEFAULT NULL,
+        optional_bonus_gpa REAL NOT NULL DEFAULT 0,
         grade TEXT NOT NULL DEFAULT 'F',
         pass_fail TEXT NOT NULL DEFAULT 'Fail',
         failed_subject_count INTEGER NOT NULL DEFAULT 0,
@@ -1311,10 +1315,14 @@ export async function initializeDatabase(): Promise<void> {
         ['is_online_published', 'INTEGER NOT NULL DEFAULT 0'],
         ['published_at', 'TEXT DEFAULT NULL'],
       ]),
+      ensureColumns('student_subjects', [
+        ['is_optional', 'INTEGER NOT NULL DEFAULT 0'],
+      ]),
       ensureColumns('examination_subjects', [
         ['theory_full_marks', 'REAL DEFAULT NULL'],
         ['practical_full_marks', 'REAL NOT NULL DEFAULT 0'],
         ['has_practical', 'INTEGER NOT NULL DEFAULT 0'],
+        ['is_optional', 'INTEGER NOT NULL DEFAULT 0'],
       ]),
       ensureColumns('marks', [
         ['theory_marks', 'REAL DEFAULT NULL'],
@@ -1328,6 +1336,8 @@ export async function initializeDatabase(): Promise<void> {
         ['section_id', 'INTEGER DEFAULT NULL'],
         ['roll_number_snapshot', "TEXT DEFAULT ''"],
         ['generated_roll_number', "TEXT DEFAULT ''"],
+        ['base_gpa', 'REAL DEFAULT NULL'],
+        ['optional_bonus_gpa', 'REAL NOT NULL DEFAULT 0'],
         ['failed_subject_count', 'INTEGER NOT NULL DEFAULT 0'],
         ['total_subjects', 'INTEGER NOT NULL DEFAULT 0'],
       ]),

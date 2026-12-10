@@ -32,6 +32,7 @@ import { useAuth } from '../context/AuthContext';
 import { useUiConfig } from '../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../lib/api';
 import { downloadStudentMarksheetPdf } from '../lib/pdf';
+import { printReportContent } from '../lib/print';
 import type {
   ResultRecord,
   StudentAcademicHistoryResponse,
@@ -338,7 +339,17 @@ export function StudentDashboard() {
               <div className="flex flex-wrap items-center gap-2 no-print">
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() =>
+                    printReportContent({
+                      onFallbackPdf: () =>
+                        downloadStudentMarksheetPdf({
+                          organization: marksheetData.organization,
+                          student: marksheetData.student,
+                          result: selectedMarksheet,
+                          enableMeritRank: marksheetData.enableMeritRank,
+                        }),
+                    })
+                  }
                   className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -568,12 +579,21 @@ export function StudentDashboard() {
                       <tbody className="divide-y divide-slate-200">
                         {(selectedMarksheet.subject_marks || [])
                           .filter((sm) => !msSubjectFilter || String(sm.subject_id) === msSubjectFilter)
-                          .map((sm) => (
-                          <tr key={sm.subject_id}>
-                            <td className="px-4 py-2.5 font-medium text-slate-900">
-                              {sm.subject_name}{' '}
-                              <span className="font-mono text-slate-400">({sm.subject_code})</span>
-                            </td>
+                          .map((sm) => {
+                            const isOpt =
+                              Boolean(sm.is_optional) ||
+                              String(sm.subject_type || '').toLowerCase() === 'optional';
+                            return (
+                              <tr key={sm.subject_id}>
+                                <td className="px-4 py-2.5 font-medium text-slate-900">
+                                  {sm.subject_name}{' '}
+                                  <span className="font-mono text-slate-400">({sm.subject_code})</span>
+                                  {isOpt && (
+                                    <span className="ml-1.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                      4th / Optional
+                                    </span>
+                                  )}
+                                </td>
                             <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-600">
                               {sm.full_marks}
                             </td>
@@ -594,11 +614,12 @@ export function StudentDashboard() {
                             <td className="px-4 py-2.5 text-right font-mono tabular-nums text-slate-700">
                               {sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—'}
                             </td>
-                            <td className="px-4 py-2.5 text-center">
-                              <StatusText status={sm.subject_pass_fail || 'Pass'} />
-                            </td>
-                          </tr>
-                        ))}
+                                <td className="px-4 py-2.5 text-center">
+                                  <StatusText status={sm.subject_pass_fail || 'Pass'} />
+                                </td>
+                              </tr>
+                            );
+                          })}
                       </tbody>
                     </table>
                   </div>
@@ -622,6 +643,12 @@ export function StudentDashboard() {
                       <p className="text-base font-bold font-mono tabular-nums text-blue-700 mt-0.5">
                         {Number(selectedMarksheet.gpa).toFixed(2)}
                       </p>
+                      {Number(selectedMarksheet.optional_bonus_gpa || 0) > 0 && (
+                        <p className="text-[10px] font-mono text-indigo-700 mt-0.5">
+                          Base {Number(selectedMarksheet.base_gpa ?? selectedMarksheet.gpa).toFixed(2)} + Opt{' '}
+                          {Number(selectedMarksheet.optional_bonus_gpa).toFixed(2)}
+                        </p>
+                      )}
                     </div>
                     <div className="p-3 bg-slate-50 border border-slate-200 rounded-md">
                       <p className="text-slate-500">Final Grade</p>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Award,
   BookOpen,
@@ -27,6 +27,7 @@ import { StatusText } from '../ui/StatusText';
 import { useAuth } from '../../context/AuthContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import { downloadStudentProfilePdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 import type { PlatformUserRecord, StudentDocumentItem } from '../../types/index';
 
 export interface StudentProfileData {
@@ -207,6 +208,8 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
   const totalPaidFromDues = dues.reduce((acc, d) => acc + Number(d.paid_amount || 0), 0);
   const totalOutstanding = Math.max(0, totalDueAmount - totalPaidFromDues);
 
+  const printRootRef = useRef<HTMLDivElement>(null);
+
   const handleDownloadPdf = async () => {
     setDownloading(true);
     try {
@@ -271,6 +274,7 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
       }}
     >
       <div
+        ref={printRootRef}
         id="print-report-root"
         className="bg-white w-full max-w-5xl rounded-lg border border-slate-200 max-h-[92vh] overflow-y-auto shadow-xl print:shadow-none print:max-h-none print:overflow-visible print:border-0 print:w-full"
       >
@@ -308,7 +312,12 @@ export const StudentProfileModal: React.FC<StudentProfileModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() =>
+                  printReportContent({
+                    targetElement: printRootRef.current,
+                    onFallbackPdf: handleDownloadPdf,
+                  })
+                }
                 className="px-3.5 py-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />

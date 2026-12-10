@@ -29,6 +29,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useUiConfig } from '../../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import { downloadFeeInvoicePdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 import type { CsvColumnDef } from '../../lib/csv';
 import type {
   AcademicSessionRecord,
@@ -3587,7 +3588,11 @@ function InvoiceModal({
           </button>
           <button
             type="button"
-            onClick={() => window.print()}
+            onClick={() =>
+              printReportContent({
+                onFallbackPdf: handleDownloadPdf,
+              })
+            }
             className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />

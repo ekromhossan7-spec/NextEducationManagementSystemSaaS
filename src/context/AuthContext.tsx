@@ -59,8 +59,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return null;
       });
     });
+    const handleAppToast = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: ToastItem['type']; title?: string; message?: string }>).detail;
+      if (detail?.title) {
+        addToast(detail.type || 'info', detail.title, detail.message);
+      }
+    };
+    window.addEventListener('edumanage:toast', handleAppToast);
     return () => {
       setUnauthorizedHandler(null);
+      window.removeEventListener('edumanage:toast', handleAppToast);
     };
   }, [addToast]);
 

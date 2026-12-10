@@ -258,28 +258,39 @@
 }
 
 @media print {
-  body * {
+  body:not(.edumanage-printing) * {
     visibility: hidden !important;
   }
-  #print-report-root,
-  #print-report-root * {
+  body:not(.edumanage-printing) #print-report-root,
+  body:not(.edumanage-printing) #print-report-root * {
     visibility: visible !important;
   }
-  #print-report-root {
-    position: absolute !important;
-    inset: 0 !important;
+  body:not(.edumanage-printing) #print-report-root {
+    position: static !important;
     width: 100% !important;
     height: auto !important;
+    max-height: none !important;
     overflow: visible !important;
     background: #ffffff !important;
     padding: 0 !important;
     margin: 0 !important;
   }
+  body.edumanage-printing > *:not(#edumanage-print-portal) {
+    display: none !important;
+  }
+  #edumanage-print-portal {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
   .no-print {
     display: none !important;
   }
   @page {
-    margin: 14mm;
+    margin: 12mm;
   }
 }
 

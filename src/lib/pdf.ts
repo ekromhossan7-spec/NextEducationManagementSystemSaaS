@@ -1001,9 +1001,24 @@ export interface StudentMarksheetPdfOptions {
   enableMeritRank?: boolean;
 }
 
-export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOptions): Promise<void> {
-  const { organization, student, result, enableMeritRank = true } = options;
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+export interface BulkMarksheetsPdfOptions {
+  organization: StudentMarksheetPdfOptions['organization'];
+  results: ResultRecord[];
+  enableMeritRank?: boolean;
+  filename?: string;
+}
+
+function renderStudentMarksheetToDoc(
+  doc: jsPDF,
+  params: {
+    organization: StudentMarksheetPdfOptions['organization'];
+    student: StudentMarksheetPdfOptions['student'];
+    result: ResultRecord;
+    enableMeritRank: boolean;
+    logoDataUrl: string | null;
+  }
+): void {
+  const { organization, student, result, enableMeritRank, logoDataUrl } = params;
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
   const marginX = 14;
@@ -1011,7 +1026,6 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
   let cursorY = 14;
 
   const orgName = organization?.name || 'Academic Institution';
-  const logoDataUrl = await loadImageAsPngDataUrl(organization?.logo_url);
   const logoSize = 13;
   if (logoDataUrl) {
     try {
@@ -1068,7 +1082,10 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
   const studentName = student?.full_name || result.student_name;
   const studentCode = student?.student_code || result.student_code;
   const admissionNo = student?.admission_number || result.admission_number || '—';
-  const rollNo = result.roll_number || student?.roll_number || '—';
+  const rollNo =
+    result.generated_roll_number && String(result.generated_roll_number).trim()
+      ? String(result.generated_roll_number).trim()
+      : result.roll_number || student?.roll_number || '—';
 
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(203, 213, 225);
@@ -1127,9 +1144,11 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
             : Number(sm.obtained_marks) >= Number(sm.pass_marks)
               ? 'Pass'
               : 'Fail';
+          const isOpt = Boolean(sm.is_optional) || String(sm.subject_type || '').toLowerCase() === 'optional';
+          const subjLabel = `${sanitizePdfText(sm.subject_name)} (${sanitizePdfText(sm.subject_code)})${isOpt ? ' [4th / Optional]' : ''}`;
           if (hasAnyPractical) {
             return [
-              `${sanitizePdfText(sm.subject_name)} (${sanitizePdfText(sm.subject_code)})`,
+              subjLabel,
               String(sm.full_marks),
               String(sm.pass_marks),
               sm.has_practical ? String(sm.theory_marks ?? 0) : '—',
@@ -1141,7 +1160,7 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
             ];
           }
           return [
-            `${sanitizePdfText(sm.subject_name)} (${sanitizePdfText(sm.subject_code)})`,
+            subjLabel,
             String(sm.full_marks),
             String(sm.pass_marks),
             String(sm.obtained_marks),
@@ -1195,11 +1214,22 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
   const lastTable = (doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable;
   cursorY = (lastTable?.finalY ?? cursorY + 35) + 6;
 
+  // Ensure summary grid + signatures fit on the current page without clipping
+  if (cursorY + 46 > pageHeight - 14) {
+    doc.addPage();
+    cursorY = 18;
+  }
+
   // Result Summary Grid
+  const bonusGpa = Number(result.optional_bonus_gpa || 0);
+  const gpaLabel =
+    bonusGpa > 0 && result.base_gpa !== null && result.base_gpa !== undefined
+      ? `${Number(result.gpa || 0).toFixed(2)} (+${bonusGpa.toFixed(2)})`
+      : Number(result.gpa || 0).toFixed(2);
   const summaryItems: Array<{ label: string; value: string }> = [
     { label: 'Total Marks', value: `${result.total_obtained} / ${result.total_full}` },
     { label: 'Percentage', value: `${Number(result.percentage || 0).toFixed(2)}%` },
-    { label: 'GPA (5.0 Scale)', value: Number(result.gpa || 0).toFixed(2) },
+    { label: 'GPA (5.0 Scale)', value: gpaLabel },
     { label: 'Final Grade', value: sanitizePdfText(result.grade) },
     { label: 'Final Status', value: sanitizePdfText(result.pass_fail).toUpperCase() },
   ];
@@ -1241,8 +1271,12 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
     doc.setTextColor(71, 85, 105);
     doc.text(lbl, (sx + ex) / 2, sigY + 4.5, { align: 'center' });
   });
+}
 
-  // Page footer
+function applyMarksheetFooters(doc: jsPDF, orgName: string): void {
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
   const totalPages = doc.getNumberOfPages();
   for (let p = 1; p <= totalPages; p++) {
     doc.setPage(p);
@@ -1255,8 +1289,57 @@ export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOp
     doc.text(`${sanitizePdfText(orgName)} — Official Academic Marksheet`, marginX, pageHeight - 7.5);
     doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 7.5, { align: 'right' });
   }
+}
 
+export async function downloadStudentMarksheetPdf(options: StudentMarksheetPdfOptions): Promise<void> {
+  const { organization, student, result, enableMeritRank = true } = options;
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const orgName = organization?.name || 'Academic Institution';
+  const logoDataUrl = await loadImageAsPngDataUrl(organization?.logo_url);
+
+  renderStudentMarksheetToDoc(doc, {
+    organization,
+    student,
+    result,
+    enableMeritRank,
+    logoDataUrl,
+  });
+
+  applyMarksheetFooters(doc, orgName);
+
+  const studentCode = student?.student_code || result.student_code;
   triggerPdfDownload(doc, `Marksheet-${studentCode || 'student'}-${result.examination_name}`);
+}
+
+export async function downloadAllStudentMarksheetsPdf(options: BulkMarksheetsPdfOptions): Promise<void> {
+  const { organization, results, enableMeritRank = true, filename } = options;
+  if (!results || results.length === 0) return;
+
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const orgName = organization?.name || 'Academic Institution';
+  const logoDataUrl = await loadImageAsPngDataUrl(organization?.logo_url);
+
+  results.forEach((result, index) => {
+    if (index > 0) {
+      doc.addPage();
+    }
+    renderStudentMarksheetToDoc(doc, {
+      organization,
+      student: {
+        full_name: result.student_name,
+        student_code: result.student_code,
+        admission_number: result.admission_number,
+        roll_number: result.roll_number,
+      },
+      result,
+      enableMeritRank,
+      logoDataUrl,
+    });
+  });
+
+  applyMarksheetFooters(doc, orgName);
+
+  triggerPdfDownload(doc, filename || `All-Results-Marksheets-${new Date().toISOString().slice(0, 10)}`);
 }
 
 export async function downloadTabulationSheetPdf(data: TabulationResponse): Promise<void> {
@@ -1342,7 +1425,10 @@ export async function downloadTabulationSheetPdf(data: TabulationResponse): Prom
   const headRow = [
     'Roll',
     'Student',
-    ...subjects.map((s) => `${sanitizePdfText(s.subject_code || s.subject_name)}\n(${s.full_marks})`),
+    ...subjects.map((s) => {
+      const isOpt = Boolean(s.is_optional) || String(s.subject_type || '').toLowerCase() === 'optional';
+      return `${sanitizePdfText(s.subject_code || s.subject_name)}${isOpt ? ' [4th]' : ''}\n(${s.full_marks})`;
+    }),
     'Total',
     '%',
     'GPA',
@@ -1574,15 +1660,18 @@ export async function downloadAcademicTranscriptPdf(
         head: [['Subject', 'Full Marks', 'Pass Marks', 'Obtained', 'Grade', 'GPA', 'Status']],
         body:
           subjects.length > 0
-            ? subjects.map((sm) => [
-                `${sanitizePdfText(sm.subject_name)} (${sanitizePdfText(sm.subject_code)})`,
-                String(sm.full_marks),
-                String(sm.pass_marks),
-                String(sm.obtained_marks),
-                sanitizePdfText(sm.subject_grade || '—'),
-                sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—',
-                sanitizePdfText(sm.subject_pass_fail || (Number(sm.obtained_marks) >= Number(sm.pass_marks) ? 'Pass' : 'Fail')),
-              ])
+            ? subjects.map((sm) => {
+                const isOpt = Boolean(sm.is_optional) || String(sm.subject_type || '').toLowerCase() === 'optional';
+                return [
+                  `${sanitizePdfText(sm.subject_name)} (${sanitizePdfText(sm.subject_code)})${isOpt ? ' [4th / Optional]' : ''}`,
+                  String(sm.full_marks),
+                  String(sm.pass_marks),
+                  String(sm.obtained_marks),
+                  sanitizePdfText(sm.subject_grade || '—'),
+                  sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—',
+                  sanitizePdfText(sm.subject_pass_fail || (Number(sm.obtained_marks) >= Number(sm.pass_marks) ? 'Pass' : 'Fail')),
+                ];
+              })
             : [[{ content: 'No subject-wise marks recorded.', colSpan: 7 }]],
         foot: [
           [
@@ -1637,4 +1726,101 @@ export async function downloadAcademicTranscriptPdf(
   }
 
   triggerPdfDownload(doc, `Academic-History-${student.student_code || student.full_name || 'student'}`);
+}
+
+export interface CredentialsSlipPdfOptions {
+  organizationName: string;
+  title: string;
+  subtitle?: string;
+  fullName: string;
+  roleOrClassLabel: string;
+  roleOrClassValue: string;
+  loginUserId: string;
+  temporaryPassword: string;
+  studentCode?: string;
+  admissionNumber?: string;
+  employeeCode?: string;
+  email?: string;
+}
+
+export function downloadCredentialsSlipPdf(options: CredentialsSlipPdfOptions): void {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 18;
+  const contentWidth = pageWidth - marginX * 2;
+  let y = 20;
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(marginX, y, contentWidth, 125, 2, 2, 'FD');
+
+  y += 10;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(100, 116, 139);
+  doc.text(sanitizePdfText(options.organizationName).toUpperCase(), marginX + 8, y);
+
+  y += 6.5;
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  doc.text(sanitizePdfText(options.title), marginX + 8, y);
+
+  if (options.subtitle) {
+    y += 5.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(sanitizePdfText(options.subtitle), marginX + 8, y, { maxWidth: contentWidth - 16 });
+  }
+
+  y += 8;
+  doc.setDrawColor(226, 232, 240);
+  doc.line(marginX + 8, y, marginX + contentWidth - 8, y);
+
+  const infoRows: string[][] = [
+    ['Full Name', sanitizePdfText(options.fullName), options.roleOrClassLabel, sanitizePdfText(options.roleOrClassValue)],
+  ];
+  if (options.studentCode || options.admissionNumber) {
+    infoRows.push([
+      'Numeric Student ID',
+      sanitizePdfText(options.studentCode),
+      'Admission No',
+      sanitizePdfText(options.admissionNumber),
+    ]);
+  }
+  if (options.employeeCode || options.email) {
+    infoRows.push([
+      'Employee Code',
+      sanitizePdfText(options.employeeCode),
+      'Email',
+      sanitizePdfText(options.email),
+    ]);
+  }
+  infoRows.push([
+    'Login User ID',
+    sanitizePdfText(options.loginUserId),
+    'Temporary Password',
+    sanitizePdfText(options.temporaryPassword),
+  ]);
+
+  autoTable(doc, {
+    startY: y + 5,
+    margin: { left: marginX + 8, right: marginX + 8 },
+    body: infoRows,
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 9,
+      cellPadding: 3,
+      textColor: [15, 23, 42],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 34 },
+      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: 34 },
+    },
+  });
+
+  triggerPdfDownload(doc, `Portal-Credentials-${options.loginUserId || options.fullName || 'user'}`);
 }

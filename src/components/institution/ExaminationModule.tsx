@@ -29,7 +29,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useUiConfig } from '../../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../../lib/api';
 import type { CsvColumnDef } from '../../lib/csv';
-import { downloadStudentMarksheetPdf } from '../../lib/pdf';
+import { downloadAllStudentMarksheetsPdf, downloadStudentMarksheetPdf } from '../../lib/pdf';
+import { printReportContent } from '../../lib/print';
 import type {
   AcademicSessionRecord,
   ClassRecord,
@@ -77,6 +78,8 @@ interface StudentExamSubjectEntry {
   theory_full_marks: number | null;
   practical_full_marks: number;
   has_practical: number;
+  is_optional?: number | boolean;
+  subject_type?: string;
   exam_date: string;
   obtained_marks: number | null;
   theory_marks: number | null;
@@ -192,6 +195,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     hasPractical: false,
     theoryFullMarks: '70',
     practicalFullMarks: '30',
+    isOptional: false,
     examDate: '',
   });
 
@@ -234,6 +238,8 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
   const [resultSectionFilter, setResultSectionFilter] = useState('');
   const [resultExamFilter, setResultExamFilter] = useState('');
   const [reportCardTarget, setReportCardTarget] = useState<ResultRecord | null>(null);
+  const [bulkPdfModalOpen, setBulkPdfModalOpen] = useState(false);
+  const [generatingBulkPdf, setGeneratingBulkPdf] = useState(false);
   const [weightedSessionId, setWeightedSessionId] = useState('');
   const [weightedClassId, setWeightedClassId] = useState('');
   const [weightedResults, setWeightedResults] = useState<
@@ -889,11 +895,61 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
     return true;
   });
 
+  const selectedResultSection = sections.find((s) => String(s.id) === resultSectionFilter);
+
   const filteredResults = results.filter((r) => {
     if (resultSessionFilter && String(r.session_id) !== resultSessionFilter) return false;
     if (resultClassFilter && String(r.class_id) !== resultClassFilter) return false;
-    if (resultSectionFilter && String(r.section_id || '') !== resultSectionFilter) return false;
+    if (resultSectionFilter) {
+      const directIdMatch = String(r.section_id || '') === resultSectionFilter;
+      const fallbackNameMatch = Boolean(
+        selectedResultSection &&
+          r.section_name &&
+          r.section_name.trim().toLowerCase() === selectedResultSection.name.trim().toLowerCase() &&
+          String(r.class_id) === String(selectedResultSection.class_id)
+      );
+      if (!directIdMatch && !fallbackNameMatch) return false;
+    }
     if (resultExamFilter && String(r.examination_id) !== resultExamFilter) return false;
+    return true;
+  });
+
+  const sortedFilteredResults = [...filteredResults].sort((a, b) => {
+    if (a.examination_id !== b.examination_id) {
+      return a.examination_id - b.examination_id;
+    }
+    const aRollRaw =
+      (a.generated_roll_number && String(a.generated_roll_number).trim()) ||
+      String(a.roll_number || '').trim();
+    const bRollRaw =
+      (b.generated_roll_number && String(b.generated_roll_number).trim()) ||
+      String(b.roll_number || '').trim();
+    const aNum = /^\d+$/.test(aRollRaw) ? Number(aRollRaw) : Number.MAX_SAFE_INTEGER;
+    const bNum = /^\d+$/.test(bRollRaw) ? Number(bRollRaw) : Number.MAX_SAFE_INTEGER;
+    if (aNum !== bNum) return aNum - bNum;
+    if (aRollRaw !== bRollRaw) return aRollRaw.localeCompare(bRollRaw);
+    const aRank = a.merit_rank ?? Number.MAX_SAFE_INTEGER;
+    const bRank = b.merit_rank ?? Number.MAX_SAFE_INTEGER;
+    if (aRank !== bRank) return aRank - bRank;
+    return String(a.student_name || '').localeCompare(String(b.student_name || ''));
+  });
+
+  const resolvedBulkMarksheetResults = sortedFilteredResults.map((r) => {
+    const key = `${r.examination_id}:${r.student_user_id}`;
+    const draftRoll = inlineRollDrafts[key];
+    if (draftRoll !== undefined && draftRoll.trim() !== '') {
+      return {
+        ...r,
+        generated_roll_number: draftRoll.trim(),
+        roll_number: draftRoll.trim(),
+      };
+    }
+    return r;
+  });
+
+  const resultFilterExams = exams.filter((ex) => {
+    if (resultSessionFilter && String(ex.session_id) !== resultSessionFilter) return false;
+    if (resultClassFilter && String(ex.class_id) !== resultClassFilter) return false;
     return true;
   });
 
@@ -1033,14 +1089,16 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                             <button
                               type="button"
                               onClick={() => {
+                                const defaultSubj = subjects[0];
                                 setExamSubjTarget(ex);
                                 setExamSubjForm({
-                                  subjectId: subjects[0] ? String(subjects[0].id) : '',
+                                  subjectId: defaultSubj ? String(defaultSubj.id) : '',
                                   fullMarks: '100',
                                   passMarks: '33',
                                   hasPractical: false,
                                   theoryFullMarks: '70',
                                   practicalFullMarks: '30',
+                                  isOptional: String(defaultSubj?.subject_type || '').toLowerCase() === 'optional',
                                   examDate: '',
                                 });
                               }}
@@ -1128,7 +1186,14 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                             className="px-3 py-2 bg-slate-50 border border-slate-200 rounded text-xs flex items-start justify-between gap-2"
                           >
                             <div>
-                              <p className="font-medium text-slate-900">{sub.subject_name}</p>
+                              <p className="font-medium text-slate-900">
+                                {sub.subject_name}{' '}
+                                {(Boolean(sub.is_optional) || String(sub.subject_type || '').toLowerCase() === 'optional') && (
+                                  <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded ml-1">
+                                    4th / Optional
+                                  </span>
+                                )}
+                              </p>
                               <p className="text-slate-500 font-mono tabular-nums mt-0.5">
                                 Full {sub.full_marks} · Pass {sub.pass_marks}
                                 {Boolean(sub.has_practical) &&
@@ -1639,7 +1704,14 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                           return (
                             <tr key={sub.subject_id} className={errMsg ? 'bg-rose-50/40' : undefined}>
                               <td className="px-4 py-2.5">
-                                <p className="font-medium text-slate-900">{sub.subject_name}</p>
+                                <p className="font-medium text-slate-900">
+                                  {sub.subject_name}{' '}
+                                  {(Boolean(sub.is_optional) || String(sub.subject_type || '').toLowerCase() === 'optional') && (
+                                    <span className="text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded ml-1">
+                                      4th / Optional
+                                    </span>
+                                  )}
+                                </p>
                                 <p className="text-[11px] font-mono text-slate-500">
                                   {sub.subject_code}
                                   {hasPrac ? ` · Th ${theoMax} + Pr ${pracMax}` : ''}
@@ -1800,7 +1872,10 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={resultSessionFilter}
-                onChange={(e) => setResultSessionFilter(e.target.value)}
+                onChange={(e) => {
+                  setResultSessionFilter(e.target.value);
+                  setResultExamFilter('');
+                }}
                 className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
               >
                 <option value="">All Sessions</option>
@@ -1813,6 +1888,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 onChange={(e) => {
                   setResultClassFilter(e.target.value);
                   setResultSectionFilter('');
+                  setResultExamFilter('');
                 }}
                 className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
               >
@@ -1837,7 +1913,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-md"
               >
                 <option value="">All Examinations</option>
-                {exams.map((ex) => (
+                {resultFilterExams.map((ex) => (
                   <option key={ex.id} value={String(ex.id)}>
                     {ex.name} ({ex.class_name})
                   </option>
@@ -1846,6 +1922,18 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={loading || resolvedBulkMarksheetResults.length === 0}
+                onClick={() => {
+                  setReportCardTarget(null);
+                  setBulkPdfModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-md cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>All Results – Print / Download PDF</span>
+              </button>
               <CsvExportButton
                 label="Export Results CSV"
                 filename="exam-results-export.csv"
@@ -2016,9 +2104,16 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 header: 'GPA / Grade',
                 align: 'right',
                 render: (r) => (
-                  <span className="font-mono tabular-nums font-semibold text-slate-900">
-                    {Number(r.gpa).toFixed(2)} ({r.grade})
-                  </span>
+                  <div>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900">
+                      {Number(r.gpa).toFixed(2)} ({r.grade})
+                    </span>
+                    {Number(r.optional_bonus_gpa || 0) > 0 && (
+                      <span className="block text-[10px] font-mono text-indigo-700">
+                        Base {Number(r.base_gpa ?? r.gpa).toFixed(2)} + Opt {Number(r.optional_bonus_gpa).toFixed(2)}
+                      </span>
+                    )}
+                  </div>
                 ),
               },
               {
@@ -2039,7 +2134,10 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   <div className="flex items-center justify-end gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setReportCardTarget(r)}
+                      onClick={() => {
+                        setBulkPdfModalOpen(false);
+                        setReportCardTarget(r);
+                      }}
                       className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap cursor-pointer"
                     >
                       Report Card
@@ -2497,6 +2595,7 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   hasPractical: examSubjForm.hasPractical,
                   theoryFullMarks: examSubjForm.hasPractical ? theoryVal : 100,
                   practicalFullMarks: examSubjForm.hasPractical ? pracVal : 0,
+                  isOptional: examSubjForm.isOptional,
                   examDate: examSubjForm.examDate,
                 }),
               });
@@ -2516,16 +2615,33 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <select
               required
               value={examSubjForm.subjectId ?? ''}
-              onChange={(e) => setExamSubjForm({ ...examSubjForm, subjectId: e.target.value })}
+              onChange={(e) => {
+                const chosen = subjects.find((s) => String(s.id) === e.target.value);
+                setExamSubjForm({
+                  ...examSubjForm,
+                  subjectId: e.target.value,
+                  isOptional: String(chosen?.subject_type || '').toLowerCase() === 'optional',
+                });
+              }}
               className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
             >
               {subjects.map((s) => (
                 <option key={s.id} value={String(s.id)}>
-                  {s.name} ({s.code})
+                  {s.name} ({s.code}){String(s.subject_type || '').toLowerCase() === 'optional' ? ' — Optional' : ''}
                 </option>
               ))}
             </select>
           </div>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={examSubjForm.isOptional}
+              onChange={(e) => setExamSubjForm({ ...examSubjForm, isOptional: e.target.checked })}
+              className="w-4 h-4 rounded"
+            />
+            <span>4th (Optional) Subject — bonus points above GP 2.00, failure does not fail overall exam</span>
+          </label>
 
           <label className="flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
             <input
@@ -2759,7 +2875,22 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
             <div className="flex justify-end gap-2 no-print">
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() =>
+                  printReportContent({
+                    onFallbackPdf: () =>
+                      downloadStudentMarksheetPdf({
+                        organization,
+                        student: {
+                          full_name: reportCardTarget.student_name,
+                          student_code: reportCardTarget.student_code,
+                          admission_number: reportCardTarget.admission_number,
+                          roll_number: reportCardTarget.roll_number,
+                        },
+                        result: reportCardTarget,
+                        enableMeritRank,
+                      }),
+                  })
+                }
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -2843,31 +2974,40 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {(reportCardTarget.subject_marks || []).map((sm) => (
-                      <tr key={sm.subject_id}>
-                        <td className="px-3 py-2 font-medium text-slate-900">
-                          {sm.subject_name}{' '}
-                          <span className="font-mono text-slate-400">({sm.subject_code})</span>
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.full_marks}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.pass_marks}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">
-                          {sm.obtained_marks}
-                          {Boolean(sm.has_practical) && (
-                            <span className="block text-[10px] text-slate-400 font-normal">
-                              Th {sm.theory_marks ?? 0} + Pr {sm.practical_marks ?? 0}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-center font-mono font-semibold">{sm.subject_grade || '—'}</td>
-                        <td className="px-3 py-2 text-right font-mono tabular-nums">
-                          {sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—'}
-                        </td>
-                        <td className="px-3 py-2 text-center">
-                          <StatusText status={sm.subject_pass_fail || 'Pass'} />
-                        </td>
-                      </tr>
-                    ))}
+                    {(reportCardTarget.subject_marks || []).map((sm) => {
+                      const isOpt =
+                        Boolean(sm.is_optional) || String(sm.subject_type || '').toLowerCase() === 'optional';
+                      return (
+                        <tr key={sm.subject_id}>
+                          <td className="px-3 py-2 font-medium text-slate-900">
+                            {sm.subject_name}{' '}
+                            <span className="font-mono text-slate-400">({sm.subject_code})</span>
+                            {isOpt && (
+                              <span className="ml-1.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                4th / Optional
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.full_marks}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.pass_marks}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">
+                            {sm.obtained_marks}
+                            {Boolean(sm.has_practical) && (
+                              <span className="block text-[10px] text-slate-400 font-normal">
+                                Th {sm.theory_marks ?? 0} + Pr {sm.practical_marks ?? 0}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-3 py-2 text-center font-mono font-semibold">{sm.subject_grade || '—'}</td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums">
+                            {sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—'}
+                          </td>
+                          <td className="px-3 py-2 text-center">
+                            <StatusText status={sm.subject_pass_fail || 'Pass'} />
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2890,6 +3030,11 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                   <p className="font-mono font-bold text-blue-700 tabular-nums mt-0.5">
                     {Number(reportCardTarget.gpa).toFixed(2)}
                   </p>
+                  {Number(reportCardTarget.optional_bonus_gpa || 0) > 0 && (
+                    <p className="text-[10px] font-mono text-indigo-700 mt-0.5">
+                      Base {Number(reportCardTarget.base_gpa ?? reportCardTarget.gpa).toFixed(2)} + Opt {Number(reportCardTarget.optional_bonus_gpa).toFixed(2)}
+                    </p>
+                  )}
                 </div>
                 <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
                   <p className="text-slate-500">Grade</p>
@@ -2903,6 +3048,315 @@ export function ExaminationModule({ initialView = 'exams' }: ExaminationModulePr
                 </div>
               </div>
             </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Bulk All-Results Print / Multi-Page PDF Modal */}
+      <Modal
+        open={bulkPdfModalOpen}
+        onClose={() => setBulkPdfModalOpen(false)}
+        title="All Results – Print / Download PDF"
+        maxWidth="2xl"
+      >
+        {bulkPdfModalOpen && (
+          <div className="space-y-4">
+            <div className="no-print flex flex-wrap items-center justify-between gap-3 p-3 bg-slate-50 border border-slate-200 rounded-md">
+              <div className="text-xs text-slate-700 space-y-0.5">
+                <p className="font-semibold text-slate-900">
+                  {resolvedBulkMarksheetResults.length} Individual Student Marksheet
+                  {resolvedBulkMarksheetResults.length === 1 ? '' : 's'} ({resolvedBulkMarksheetResults.length}{' '}
+                  PDF Page{resolvedBulkMarksheetResults.length === 1 ? '' : 's'})
+                </p>
+                <p className="text-slate-500">
+                  {[
+                    sessions.find((s) => String(s.id) === resultSessionFilter)?.name || 'All Sessions',
+                    classes.find((c) => String(c.id) === resultClassFilter)?.name || 'All Classes',
+                    selectedResultSection?.name ? `Section ${selectedResultSection.name}` : 'All Sections',
+                    exams.find((ex) => String(ex.id) === resultExamFilter)?.name || 'All Examinations',
+                  ].join(' · ')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={resolvedBulkMarksheetResults.length === 0}
+                  onClick={() =>
+                    printReportContent({
+                      onFallbackPdf: async () => {
+                        const sessionPart =
+                          sessions.find((s) => String(s.id) === resultSessionFilter)?.name || 'AllSessions';
+                        const classPart =
+                          classes.find((c) => String(c.id) === resultClassFilter)?.name || 'AllClasses';
+                        const sectionPart = selectedResultSection?.name
+                          ? `Sec-${selectedResultSection.name}`
+                          : 'AllSections';
+                        const examPart =
+                          exams.find((ex) => String(ex.id) === resultExamFilter)?.name || '';
+                        const filenameParts = ['All-Results', sessionPart, classPart, sectionPart, examPart].filter(
+                          Boolean
+                        );
+                        await downloadAllStudentMarksheetsPdf({
+                          organization,
+                          results: resolvedBulkMarksheetResults,
+                          enableMeritRank,
+                          filename: filenameParts.join('-'),
+                        });
+                      },
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Print All ({resolvedBulkMarksheetResults.length} Pages)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={generatingBulkPdf || resolvedBulkMarksheetResults.length === 0}
+                  onClick={async () => {
+                    setGeneratingBulkPdf(true);
+                    try {
+                      const sessionPart =
+                        sessions.find((s) => String(s.id) === resultSessionFilter)?.name || 'AllSessions';
+                      const classPart =
+                        classes.find((c) => String(c.id) === resultClassFilter)?.name || 'AllClasses';
+                      const sectionPart = selectedResultSection?.name
+                        ? `Sec-${selectedResultSection.name}`
+                        : 'AllSections';
+                      const examPart =
+                        exams.find((ex) => String(ex.id) === resultExamFilter)?.name || '';
+                      const filenameParts = ['All-Results', sessionPart, classPart, sectionPart, examPart].filter(
+                        Boolean
+                      );
+                      await downloadAllStudentMarksheetsPdf({
+                        organization,
+                        results: resolvedBulkMarksheetResults,
+                        enableMeritRank,
+                        filename: filenameParts.join('-'),
+                      });
+                    } catch {
+                      addToast('error', 'Failed to generate combined marksheet PDF.');
+                    } finally {
+                      setGeneratingBulkPdf(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {generatingBulkPdf
+                      ? 'Generating PDF...'
+                      : `Download PDF (${resolvedBulkMarksheetResults.length} Pages)`}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {resolvedBulkMarksheetResults.length === 0 ? (
+              <div className="py-10 text-center text-sm text-slate-500 border border-dashed border-slate-200 rounded-lg">
+                No student results match the selected Session, Class, and Section filters.
+              </div>
+            ) : (
+              <div id="print-report-root" className="space-y-6 print:space-y-0">
+                {resolvedBulkMarksheetResults.map((resItem, idx) => {
+                  const displayRoll =
+                    (resItem.generated_roll_number && String(resItem.generated_roll_number).trim()) ||
+                    resItem.roll_number ||
+                    '—';
+                  const hasAnyPractical = (resItem.subject_marks || []).some(
+                    (sm) => Boolean(sm.has_practical) || Number(sm.practical_marks || 0) > 0
+                  );
+                  return (
+                    <div
+                      key={`${resItem.id}-${resItem.examination_id}-${resItem.student_user_id}`}
+                      className={`border border-slate-200 rounded-lg p-5 space-y-4 bg-white print:border-0 print:rounded-none print:p-0 ${
+                        idx < resolvedBulkMarksheetResults.length - 1
+                          ? 'print:break-after-page'
+                          : 'print:break-after-avoid'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-4 pb-3 border-b border-slate-200">
+                        <div>
+                          <h2 className="text-lg font-bold text-slate-900">
+                            {organization?.name || 'Academic Institution'}
+                          </h2>
+                          <p className="text-xs text-slate-500">
+                            {organization?.address || organization?.email || ''}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-xs font-bold uppercase tracking-wide text-blue-700">
+                            Official Academic Marksheet
+                          </p>
+                          <p className="text-sm font-semibold text-slate-900">{resItem.examination_name}</p>
+                          <p className="no-print text-[11px] font-mono text-slate-400 mt-0.5">
+                            Page {idx + 1} of {resolvedBulkMarksheetResults.length}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-xs bg-slate-50 border border-slate-200 rounded-md p-3">
+                        <div>
+                          <span className="text-slate-500">Student Name: </span>
+                          <span className="font-semibold text-slate-900">{resItem.student_name}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Student ID: </span>
+                          <span className="font-mono font-semibold text-slate-900">{resItem.student_code}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Roll No: </span>
+                          <span className="font-mono font-semibold text-slate-900">{displayRoll}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Admission No: </span>
+                          <span className="font-mono font-medium text-slate-900">
+                            {resItem.admission_number || '—'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Session: </span>
+                          <span className="font-medium text-slate-900">{resItem.session_name}</span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500">Class / Section: </span>
+                          <span className="font-medium text-slate-900">
+                            {resItem.class_name}
+                            {resItem.section_name ? ` (${resItem.section_name})` : ''}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto border border-slate-200 rounded-md">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                              <th className="px-3 py-2">Subject</th>
+                              <th className="px-3 py-2 text-right">Full</th>
+                              <th className="px-3 py-2 text-right">Pass</th>
+                              {hasAnyPractical && <th className="px-3 py-2 text-right">Theory</th>}
+                              {hasAnyPractical && <th className="px-3 py-2 text-right">Practical</th>}
+                              <th className="px-3 py-2 text-right">Obtained</th>
+                              <th className="px-3 py-2 text-center">Grade</th>
+                              <th className="px-3 py-2 text-right">GPA</th>
+                              <th className="px-3 py-2 text-center">Status</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {(resItem.subject_marks || []).length === 0 ? (
+                              <tr>
+                                <td
+                                  colSpan={hasAnyPractical ? 9 : 7}
+                                  className="px-3 py-4 text-center text-slate-400"
+                                >
+                                  No subject marks recorded.
+                                </td>
+                              </tr>
+                            ) : (
+                              (resItem.subject_marks || []).map((sm) => {
+                                const isOpt =
+                                  Boolean(sm.is_optional) ||
+                                  String(sm.subject_type || '').toLowerCase() === 'optional';
+                                return (
+                                  <tr key={sm.subject_id}>
+                                    <td className="px-3 py-2 font-medium text-slate-900">
+                                      {sm.subject_name}{' '}
+                                      <span className="font-mono text-slate-400">({sm.subject_code})</span>
+                                      {isOpt && (
+                                        <span className="ml-1.5 text-[10px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                                          4th / Optional
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.full_marks}</td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">{sm.pass_marks}</td>
+                                    {hasAnyPractical && (
+                                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                        {sm.has_practical ? sm.theory_marks ?? 0 : '—'}
+                                      </td>
+                                    )}
+                                    {hasAnyPractical && (
+                                      <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                        {sm.has_practical ? sm.practical_marks ?? 0 : '—'}
+                                      </td>
+                                    )}
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums font-semibold">
+                                      {sm.obtained_marks}
+                                    </td>
+                                    <td className="px-3 py-2 text-center font-mono font-semibold">
+                                      {sm.subject_grade || '—'}
+                                    </td>
+                                    <td className="px-3 py-2 text-right font-mono tabular-nums">
+                                      {sm.subject_gpa !== undefined ? Number(sm.subject_gpa).toFixed(2) : '—'}
+                                    </td>
+                                    <td className="px-3 py-2 text-center">
+                                      <StatusText
+                                        status={
+                                          sm.subject_pass_fail ||
+                                          (Number(sm.obtained_marks) >= Number(sm.pass_marks) ? 'Pass' : 'Fail')
+                                        }
+                                      />
+                                    </td>
+                                  </tr>
+                                );
+                              })
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5 text-xs">
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                          <p className="text-slate-500">Total Marks</p>
+                          <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                            {resItem.total_obtained} / {resItem.total_full}
+                          </p>
+                        </div>
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                          <p className="text-slate-500">Percentage</p>
+                          <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                            {Number(resItem.percentage || 0).toFixed(2)}%
+                          </p>
+                        </div>
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                          <p className="text-slate-500">GPA (5.0)</p>
+                          <p className="font-mono font-bold text-blue-700 tabular-nums mt-0.5">
+                            {Number(resItem.gpa || 0).toFixed(2)}
+                          </p>
+                          {Number(resItem.optional_bonus_gpa || 0) > 0 && (
+                            <p className="text-[10px] font-mono text-indigo-700 mt-0.5">
+                              Base {Number(resItem.base_gpa ?? resItem.gpa).toFixed(2)} + Opt {Number(resItem.optional_bonus_gpa).toFixed(2)}
+                            </p>
+                          )}
+                        </div>
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                          <p className="text-slate-500">Final Grade</p>
+                          <p className="font-mono font-bold text-slate-900 mt-0.5">{resItem.grade}</p>
+                        </div>
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                          <p className="text-slate-500">Status</p>
+                          <div className="mt-0.5">
+                            <StatusText status={resItem.pass_fail} />
+                          </div>
+                        </div>
+                        <div className="p-2.5 bg-slate-50 border border-slate-200 rounded">
+                          <p className="text-slate-500">Merit Rank</p>
+                          <p className="font-mono font-bold text-slate-900 tabular-nums mt-0.5">
+                            {enableMeritRank && resItem.merit_rank ? `#${resItem.merit_rank}` : '—'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-6 pt-8 text-center text-[11px] text-slate-500">
+                        <div className="border-t border-slate-300 pt-1.5">Class Teacher</div>
+                        <div className="border-t border-slate-300 pt-1.5">Exam Controller</div>
+                        <div className="border-t border-slate-300 pt-1.5">Principal / Head of Institution</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </Modal>
