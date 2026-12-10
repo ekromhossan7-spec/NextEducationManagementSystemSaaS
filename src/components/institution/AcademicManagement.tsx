@@ -206,11 +206,12 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   // Teacher Assignment modal & delete
   const [assignSubjModalOpen, setAssignSubjModalOpen] = useState(false);
   const [editingAssign, setEditingAssign] = useState<ClassSubjectRecord | null>(null);
+  const [assignSubjectSearch, setAssignSubjectSearch] = useState('');
   const [assignSubjForm, setAssignSubjForm] = useState({
     sessionId: '',
     classId: '',
     sectionId: '',
-    subjectId: '',
+    subjectIds: [] as string[],
     teacherId: '',
     fullMarks: '100',
     passMarks: '33',
@@ -568,12 +569,13 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
   const openCreateAssignModal = () => {
     setEditingAssign(null);
+    setAssignSubjectSearch('');
     const activeSess = sessions.find((s) => s.status === 'active') || sessions[0];
     setAssignSubjForm({
       sessionId: activeSess ? String(activeSess.id) : '',
       classId: classes[0] ? String(classes[0].id) : '',
       sectionId: '',
-      subjectId: subjects[0] ? String(subjects[0].id) : '',
+      subjectIds: [],
       teacherId: teachers[0] ? String(teachers[0].id) : '',
       fullMarks: '100',
       passMarks: '33',
@@ -584,11 +586,12 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
   const openEditAssignModal = (cs: ClassSubjectRecord) => {
     setEditingAssign(cs);
+    setAssignSubjectSearch('');
     setAssignSubjForm({
       sessionId: cs.session_id ? String(cs.session_id) : '',
       classId: String(cs.class_id),
       sectionId: cs.section_id ? String(cs.section_id) : '',
-      subjectId: String(cs.subject_id),
+      subjectIds: [String(cs.subject_id)],
       teacherId: cs.teacher_id ? String(cs.teacher_id) : '',
       fullMarks: String(cs.full_marks ?? 100),
       passMarks: String(cs.pass_marks ?? 33),
@@ -599,30 +602,71 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
   const handleSaveClassSubject = async (e: React.FormEvent) => {
     e.preventDefault();
+    const selectedSubjectIds = Array.from(new Set(assignSubjForm.subjectIds.filter(Boolean)));
+    if (selectedSubjectIds.length === 0) {
+      addToast('error', 'Select at least one subject', 'Choose one or more subjects to assign to the teacher.');
+      return;
+    }
+
     setSaving(true);
     try {
-      const payload = {
+      const basePayload = {
         sessionId: assignSubjForm.sessionId ? Number(assignSubjForm.sessionId) : null,
         classId: Number(assignSubjForm.classId),
         sectionId: assignSubjForm.sectionId ? Number(assignSubjForm.sectionId) : null,
-        subjectId: Number(assignSubjForm.subjectId),
         teacherId: assignSubjForm.teacherId ? Number(assignSubjForm.teacherId) : null,
         fullMarks: 100,
         passMarks: Number(assignSubjForm.passMarks),
         weightage: Number(assignSubjForm.weightage),
       };
+
       if (editingAssign) {
+        const originalSubjId = String(editingAssign.subject_id);
+        const primarySubjectId = selectedSubjectIds.includes(originalSubjId)
+          ? originalSubjId
+          : selectedSubjectIds[0];
+        const additionalSubjectIds = selectedSubjectIds.filter((sid) => sid !== primarySubjectId);
+
         await apiFetch(`/api/org/class-subjects/${editingAssign.id}`, {
           method: 'PATCH',
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            ...basePayload,
+            subjectId: Number(primarySubjectId),
+          }),
         });
-        addToast('success', 'Teacher assignment updated');
+
+        for (const sid of additionalSubjectIds) {
+          await apiFetch('/api/org/class-subjects', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...basePayload,
+              subjectId: Number(sid),
+            }),
+          });
+        }
+
+        addToast(
+          'success',
+          selectedSubjectIds.length === 1
+            ? 'Teacher assignment updated'
+            : `Updated & linked ${selectedSubjectIds.length} subjects to teacher`
+        );
       } else {
-        await apiFetch('/api/org/class-subjects', {
-          method: 'POST',
-          body: JSON.stringify(payload),
-        });
-        addToast('success', 'Subject & teacher assigned');
+        for (const sid of selectedSubjectIds) {
+          await apiFetch('/api/org/class-subjects', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...basePayload,
+              subjectId: Number(sid),
+            }),
+          });
+        }
+        addToast(
+          'success',
+          selectedSubjectIds.length === 1
+            ? 'Subject & teacher assigned'
+            : `${selectedSubjectIds.length} subjects assigned to teacher`
+        );
       }
       setAssignSubjModalOpen(false);
       await loadData();
@@ -1866,7 +1910,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap self-start cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Assign Teacher to Subject</span>
+                <span>Assign Teacher to Subjects</span>
               </button>
             )}
           </div>
@@ -3265,135 +3309,260 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       <Modal
         open={assignSubjModalOpen}
         onClose={() => setAssignSubjModalOpen(false)}
-        title={editingAssign ? 'Edit Teacher Assignment' : 'Assign Subject & Teacher'}
+        title={editingAssign ? 'Edit Teacher Assignment' : 'Assign Subjects & Teacher'}
+        maxWidth="lg"
       >
-        <form onSubmit={handleSaveClassSubject} className="space-y-4">
-          <div className="grid sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
-              <select
-                value={assignSubjForm.sessionId ?? ''}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, sessionId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                {sessions.map((s) => (
-                  <option key={s.id} value={String(s.id)}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
-              <select
-                required
-                value={assignSubjForm.classId ?? ''}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, classId: e.target.value, sectionId: '' })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">Select class</option>
-                {classes.map((c) => (
-                  <option key={c.id} value={String(c.id)}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="grid sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Section (Optional)</label>
-              <select
-                value={assignSubjForm.sectionId ?? ''}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, sectionId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">All Sections</option>
-                {sections
-                  .filter((s) => String(s.class_id) === assignSubjForm.classId)
-                  .map((s) => (
-                    <option key={s.id} value={String(s.id)}>
-                      {s.name}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Subject</label>
-              <select
-                required
-                value={assignSubjForm.subjectId ?? ''}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, subjectId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">Select subject</option>
-                {subjects.map((sub) => (
-                  <option key={sub.id} value={String(sub.id)}>
-                    {sub.name} ({sub.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Teacher</label>
-              <select
-                value={assignSubjForm.teacherId ?? ''}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, teacherId: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-              >
-                <option value="">Unassigned</option>
-                {teachers.map((t) => (
-                  <option key={t.id} value={String(t.id)}>
-                    {t.full_name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks (Fixed 100)</label>
-              <input
-                type="number"
-                readOnly
-                value="100"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-slate-100 text-slate-700 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
-              <input
-                type="number"
-                required
-                value={assignSubjForm.passMarks}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, passMarks: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Weightage %</label>
-              <input
-                type="number"
-                required
-                value={assignSubjForm.weightage}
-                onChange={(e) => setAssignSubjForm({ ...assignSubjForm, weightage: e.target.value })}
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-              />
-            </div>
-          </div>
-          <div className="flex justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => setAssignSubjModalOpen(false)}
-              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
-            >
-              Cancel
-            </button>
-            <button type="submit" disabled={saving} className="px-4 py-2 text-xs font-medium text-white bg-blue-700 rounded-md">
-              {saving ? 'Saving...' : editingAssign ? 'Update Assignment' : 'Save Assignment'}
-            </button>
-          </div>
-        </form>
+        {(() => {
+          const query = assignSubjectSearch.trim().toLowerCase();
+          const filteredSubjectOptions = subjects.filter((sub) => {
+            if (!query) return true;
+            return (
+              sub.name.toLowerCase().includes(query) ||
+              sub.code.toLowerCase().includes(query)
+            );
+          });
+          const allFilteredSelected =
+            filteredSubjectOptions.length > 0 &&
+            filteredSubjectOptions.every((sub) => assignSubjForm.subjectIds.includes(String(sub.id)));
+
+          const toggleSubjectId = (sid: string) => {
+            setAssignSubjForm((prev) => ({
+              ...prev,
+              subjectIds: prev.subjectIds.includes(sid)
+                ? prev.subjectIds.filter((id) => id !== sid)
+                : [...prev.subjectIds, sid],
+            }));
+          };
+
+          const handleToggleAllFiltered = () => {
+            const visibleIds = filteredSubjectOptions.map((sub) => String(sub.id));
+            setAssignSubjForm((prev) => {
+              if (allFilteredSelected) {
+                return {
+                  ...prev,
+                  subjectIds: prev.subjectIds.filter((id) => !visibleIds.includes(id)),
+                };
+              }
+              return {
+                ...prev,
+                subjectIds: Array.from(new Set([...prev.subjectIds, ...visibleIds])),
+              };
+            });
+          };
+
+          return (
+            <form onSubmit={handleSaveClassSubject} className="space-y-4">
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Academic Session</label>
+                  <select
+                    value={assignSubjForm.sessionId ?? ''}
+                    onChange={(e) => setAssignSubjForm({ ...assignSubjForm, sessionId: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    {sessions.map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Class</label>
+                  <select
+                    required
+                    value={assignSubjForm.classId ?? ''}
+                    onChange={(e) => setAssignSubjForm({ ...assignSubjForm, classId: e.target.value, sectionId: '' })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Select class</option>
+                    {classes.map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Section (Optional)</label>
+                  <select
+                    value={assignSubjForm.sectionId ?? ''}
+                    onChange={(e) => setAssignSubjForm({ ...assignSubjForm, sectionId: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">All Sections</option>
+                    {sections
+                      .filter((s) => String(s.class_id) === assignSubjForm.classId)
+                      .map((s) => (
+                        <option key={s.id} value={String(s.id)}>
+                          {s.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Teacher</label>
+                  <select
+                    value={assignSubjForm.teacherId ?? ''}
+                    onChange={(e) => setAssignSubjForm({ ...assignSubjForm, teacherId: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="">Unassigned</option>
+                    {teachers.map((t) => (
+                      <option key={t.id} value={String(t.id)}>
+                        {t.full_name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700">
+                    Subjects (Multi-Select){' '}
+                    <span className="font-mono text-blue-700">
+                      · {assignSubjForm.subjectIds.length} selected
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    {filteredSubjectOptions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleToggleAllFiltered}
+                        className="text-xs font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
+                      >
+                        {allFilteredSelected ? 'Deselect Shown' : 'Select All Shown'}
+                      </button>
+                    )}
+                    {assignSubjForm.subjectIds.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAssignSubjForm((prev) => ({ ...prev, subjectIds: [] }))}
+                        className="text-xs font-medium text-slate-500 hover:text-slate-800 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {subjects.length > 4 && (
+                  <input
+                    type="text"
+                    value={assignSubjectSearch}
+                    onChange={(e) => setAssignSubjectSearch(e.target.value)}
+                    placeholder="Filter subjects by name or code..."
+                    className="w-full px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                  />
+                )}
+
+                <div className="max-h-52 overflow-y-auto border border-slate-300 rounded-md bg-white divide-y divide-slate-100">
+                  {filteredSubjectOptions.length === 0 ? (
+                    <p className="px-3 py-4 text-xs text-slate-500 text-center">
+                      No subjects match your filter.
+                    </p>
+                  ) : (
+                    filteredSubjectOptions.map((sub) => {
+                      const sid = String(sub.id);
+                      const checked = assignSubjForm.subjectIds.includes(sid);
+                      const existingForCombo = classSubjects.find(
+                        (cs) =>
+                          String(cs.class_id) === assignSubjForm.classId &&
+                          String(cs.session_id ?? '') === String(assignSubjForm.sessionId ?? '') &&
+                          String(cs.subject_id) === sid
+                      );
+                      return (
+                        <label
+                          key={sub.id}
+                          className={`flex items-center justify-between gap-3 px-3 py-2 text-xs cursor-pointer transition-colors ${
+                            checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSubjectId(sid)}
+                              className="w-4 h-4 rounded border-slate-300 text-blue-700 shrink-0"
+                            />
+                            <span className="font-medium text-slate-900 truncate">{sub.name}</span>
+                            <span className="font-mono text-[11px] text-slate-500 shrink-0">({sub.code})</span>
+                          </span>
+                          {existingForCombo?.teacher_name && (
+                            <span className="text-[11px] text-slate-500 shrink-0 truncate max-w-[160px]">
+                              Current: {existingForCombo.teacher_name}
+                            </span>
+                          )}
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Marks (Fixed 100)</label>
+                  <input
+                    type="number"
+                    readOnly
+                    value="100"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-slate-100 text-slate-700 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Pass Marks</label>
+                  <input
+                    type="number"
+                    required
+                    value={assignSubjForm.passMarks}
+                    onChange={(e) => setAssignSubjForm({ ...assignSubjForm, passMarks: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Weightage %</label>
+                  <input
+                    type="number"
+                    required
+                    value={assignSubjForm.weightage}
+                    onChange={(e) => setAssignSubjForm({ ...assignSubjForm, weightage: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setAssignSubjModalOpen(false)}
+                  className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || assignSubjForm.subjectIds.length === 0}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-md cursor-pointer"
+                >
+                  {saving
+                    ? 'Saving...'
+                    : editingAssign
+                      ? assignSubjForm.subjectIds.length > 1
+                        ? `Update & Assign ${assignSubjForm.subjectIds.length} Subjects`
+                        : 'Update Assignment'
+                      : assignSubjForm.subjectIds.length > 1
+                        ? `Assign ${assignSubjForm.subjectIds.length} Subjects`
+                        : 'Save Assignment'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       {/* Full Admission / Staff / User Create & Edit Modal */}
