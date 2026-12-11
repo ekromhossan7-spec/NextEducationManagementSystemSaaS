@@ -153,6 +153,13 @@ function sanitizeImageAsset(
   const trimmed = value.trim();
   if (!trimmed) return '';
 
+  if (
+    /^\/api\/storage\/[a-zA-Z0-9/_.-]+$/.test(trimmed) ||
+    /^https:\/\/[^\s]+$/i.test(trimmed)
+  ) {
+    return trimmed;
+  }
+
   const maxChars = kind === 'illustration' ? 2_200_000 : kind === 'logo' ? 1_000_000 : 350_000;
   const maxLabel = kind === 'illustration' ? '1.5 MB' : kind === 'logo' ? '650 KB' : '200 KB';
   if (trimmed.length > maxChars) {

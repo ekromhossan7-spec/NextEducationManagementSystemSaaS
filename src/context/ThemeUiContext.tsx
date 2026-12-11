@@ -128,19 +128,42 @@ export function ThemeUiProvider({ children }: { children: React.ReactNode }) {
 
     document.title = nextTitle;
 
-    const existingFavicon = document.querySelector<HTMLLinkElement>('link[data-dynamic-favicon="true"]');
-    if (loginPageConfig.faviconUrl) {
-      if (existingFavicon) {
-        existingFavicon.href = loginPageConfig.faviconUrl;
-      } else {
-        const link = document.createElement('link');
-        link.rel = 'icon';
-        link.setAttribute('data-dynamic-favicon', 'true');
-        link.href = loginPageConfig.faviconUrl;
-        document.head.appendChild(link);
+    const getFaviconType = (href: string): string | undefined => {
+      const dataMatch = href.match(/^data:(image\/[a-z0-9.+-]+)(?:;|,)/i);
+      if (dataMatch) return dataMatch[1].toLowerCase();
+      const cleanPath = href.split('?')[0].toLowerCase();
+      if (cleanPath.endsWith('.svg')) return 'image/svg+xml';
+      if (cleanPath.endsWith('.png')) return 'image/png';
+      if (cleanPath.endsWith('.jpg') || cleanPath.endsWith('.jpeg')) return 'image/jpeg';
+      if (cleanPath.endsWith('.webp')) return 'image/webp';
+      if (cleanPath.endsWith('.ico')) return 'image/x-icon';
+      return undefined;
+    };
+
+    const existingIcons = document.querySelectorAll<HTMLLinkElement>(
+      'link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]'
+    );
+    existingIcons.forEach((el) => el.remove());
+
+    const rawFavicon = (loginPageConfig.faviconUrl || '').trim();
+    const versionBust = Date.now();
+    const targetHref = rawFavicon
+      ? rawFavicon.startsWith('data:')
+        ? rawFavicon
+        : `${rawFavicon}${rawFavicon.includes('?') ? '&' : '?'}v=${versionBust}`
+      : `/favicon.ico?v=${versionBust}`;
+    const detectedType = rawFavicon ? getFaviconType(rawFavicon) : 'image/svg+xml';
+
+    const rels: Array<'icon' | 'shortcut icon'> = ['icon', 'shortcut icon'];
+    for (const rel of rels) {
+      const link = document.createElement('link');
+      link.rel = rel;
+      link.setAttribute('data-dynamic-favicon', 'true');
+      if (detectedType) {
+        link.type = detectedType;
       }
-    } else if (existingFavicon) {
-      existingFavicon.remove();
+      link.href = targetHref;
+      document.head.appendChild(link);
     }
   }, [user, loginPageConfig.loginPageTitle, loginPageConfig.platformTabTitle, loginPageConfig.faviconUrl]);
 

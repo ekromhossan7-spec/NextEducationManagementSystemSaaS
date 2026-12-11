@@ -35,9 +35,9 @@ export async function uploadImageToR2(
   let mimeType = 'image/png';
   let base64Data = trimmed;
 
-  const match = trimmed.match(/^data:(image\/[a-zA-Z+-]+);base64,(.+)$/);
+  const match = trimmed.match(/^data:(image\/[a-zA-Z0-9.+-]+)(?:;[^,]*)?;base64,(.+)$/);
   if (match) {
-    mimeType = match[1];
+    mimeType = match[1].toLowerCase();
     base64Data = match[2];
   }
 
@@ -54,7 +54,17 @@ export async function uploadImageToR2(
     bytes[i] = binaryString.charCodeAt(i);
   }
 
-  const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : mimeType.includes('gif') ? 'gif' : 'png';
+  const ext = mimeType.includes('svg')
+    ? 'svg'
+    : mimeType.includes('icon')
+      ? 'ico'
+      : mimeType.includes('jpeg') || mimeType.includes('jpg')
+        ? 'jpg'
+        : mimeType.includes('webp')
+          ? 'webp'
+          : mimeType.includes('gif')
+            ? 'gif'
+            : 'png';
   const randomStr = Math.random().toString(36);
   const randomSuffix = randomStr.slice(2, 8);
   const fileName = `${prefix}/${Date.now()}-${randomSuffix}.${ext}`;
