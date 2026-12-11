@@ -35,6 +35,7 @@ import { ExaminationModule } from '../components/institution/ExaminationModule';
 import { FinanceModule, type FinanceTabId } from '../components/institution/FinanceModule';
 import { GovernanceModule } from '../components/institution/GovernanceModule';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout';
+import { ServiceBookDirectoryModule } from '../components/institution/ServiceBookDirectoryModule';
 import { StudentAcademicHistoryModule } from '../components/institution/StudentAcademicHistoryModule';
 import { StudentManagementModule } from '../components/institution/StudentManagementModule';
 import { AnnouncementBanner } from '../components/ui/AnnouncementBanner';
@@ -164,6 +165,7 @@ export function OrgAdminDashboard() {
           children: [
             { id: 'user-management', label: t('nav.userManagement', 'User Management') },
             { id: 'add-teacher-staff', label: t('nav.addTeacherStaff', 'Add Teacher & Staff') },
+            { id: 'service-book', label: t('nav.serviceBook', 'Service Book') },
           ],
         },
         { id: 'student-management', label: t('nav.studentManagement', 'Student Management'), icon: GraduationCap, section: 'People & Directory' },
@@ -358,6 +360,8 @@ export function OrgAdminDashboard() {
         <StudentManagementModule />
       ) : !isAccountant && activeTab === 'student-academic-history' ? (
         <StudentAcademicHistoryModule />
+      ) : !isAccountant && activeTab === 'service-book' ? (
+        <ServiceBookDirectoryModule />
       ) : !isAccountant && ACADEMIC_SECTIONS.has(activeTab) ? (
         <AcademicManagement section={activeTab as AcademicSection} />
       ) : !isAccountant && EXAM_TAB_TO_VIEW[activeTab] ? (

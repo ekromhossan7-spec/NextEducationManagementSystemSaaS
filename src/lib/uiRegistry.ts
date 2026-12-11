@@ -224,6 +224,7 @@ export const UI_TEXT_REGISTRY: UiTextRegistryItem[] = [
   { key: 'nav.userRoles', category: 'Global & Navigation', label: 'Menu: User & Roles', defaultValue: 'User & Roles', elementType: 'Menu' },
   { key: 'nav.userManagement', category: 'Global & Navigation', label: 'Menu: User Management', defaultValue: 'User Management', elementType: 'Menu' },
   { key: 'nav.addTeacherStaff', category: 'Global & Navigation', label: 'Menu: Add Teacher & Staff', defaultValue: 'Add Teacher & Staff', elementType: 'Menu' },
+  { key: 'nav.serviceBook', category: 'Global & Navigation', label: 'Menu: Service Book', defaultValue: 'Service Book', elementType: 'Menu' },
   { key: 'nav.studentManagement', category: 'Global & Navigation', label: 'Menu: Student Management', defaultValue: 'Student Management', elementType: 'Menu' },
   { key: 'nav.studentAcademicHistory', category: 'Global & Navigation', label: 'Menu: Student Academic History', defaultValue: 'Student Academic History', elementType: 'Menu' },
   { key: 'nav.sessions', category: 'Global & Navigation', label: 'Menu: Academic Sessions', defaultValue: 'Academic Sessions', elementType: 'Menu' },

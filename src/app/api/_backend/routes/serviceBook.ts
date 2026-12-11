@@ -245,6 +245,131 @@ export function registerServiceBookRoutes(app: Express): void {
     }
   });
 
+  // 1b. Staff & Teacher Service Book Directory with Search Filtering (Admin / Academic Admin)
+  app.get(
+    '/api/org/service-book/directory',
+    requireAuth,
+    requireRole(SERVICE_BOOK_MANAGER_ROLES),
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const orgId = req.user!.organizationId!;
+        const q = sanitizeText(req.query.q, 120).toLowerCase();
+        const staffIdFilter = sanitizeText(req.query.staffId, 80).toLowerCase();
+        const nameFilter = sanitizeText(req.query.name, 120).toLowerCase();
+        const designationFilter = sanitizeText(req.query.designation, 120).toLowerCase();
+        const roleFilter = sanitizeText(req.query.role, 40).toLowerCase();
+
+        const rows = await queryAll<{
+          user_id: number;
+          full_name: string;
+          email: string;
+          login_user_id: string;
+          mobile: string;
+          role: string;
+          role_display: string;
+          employee_code: string;
+          designation: string;
+          department: string;
+          photo_url: string;
+          joining_date: string;
+          initial_salary: number;
+          current_salary: number;
+          employment_status: string;
+          events_count: number;
+          promotions_count: number;
+        }>(
+          `SELECT
+             u.id as user_id,
+             u.full_name,
+             COALESCE(u.email, '') as email,
+             COALESCE(u.login_user_id, '') as login_user_id,
+             COALESCE(u.mobile, tp.mobile, '') as mobile,
+             COALESCE(r.name, NULLIF(u.persistent_role, ''), 'staff') as role,
+             COALESCE(r.display_name, u.persistent_role, 'Staff') as role_display,
+             COALESCE(NULLIF(ssp.employee_code, ''), NULLIF(tp.employee_code, ''), 'EMP-' || printf('%03d', u.id)) as employee_code,
+             COALESCE(
+               NULLIF(ssp.designation, ''),
+               NULLIF(tp.designation, ''),
+               CASE
+                 WHEN COALESCE(r.name, NULLIF(u.persistent_role, '')) = 'teacher' THEN 'Assistant Teacher'
+                 ELSE COALESCE(r.display_name, 'Staff Member')
+               END
+             ) as designation,
+             COALESCE(NULLIF(ssp.department, ''), tp.department, '') as department,
+             COALESCE(ssp.photo_url, '') as photo_url,
+             COALESCE(NULLIF(ssp.joining_date, ''), NULLIF(tp.hire_date, ''), date(u.created_at)) as joining_date,
+             COALESCE(ssp.initial_salary, ssp.basic_salary, 0) as initial_salary,
+             COALESCE(ssp.basic_salary, 0) as current_salary,
+             COALESCE(ssp.employment_status, u.status, 'active') as employment_status,
+             (
+               SELECT COUNT(*)
+               FROM employee_service_events ese
+               WHERE ese.organization_id = u.organization_id
+                 AND ese.employee_user_id = u.id
+             ) as events_count,
+             (
+               SELECT COUNT(*)
+               FROM employee_service_events ese
+               WHERE ese.organization_id = u.organization_id
+                 AND ese.employee_user_id = u.id
+                 AND ese.event_type = 'promotion'
+             ) as promotions_count
+           FROM users u
+           LEFT JOIN user_roles ur ON ur.user_id = u.id
+           LEFT JOIN roles r ON r.id = ur.role_id
+           LEFT JOIN staff_salary_profiles ssp ON ssp.user_id = u.id AND ssp.organization_id = u.organization_id
+           LEFT JOIN teacher_profiles tp ON tp.user_id = u.id AND tp.organization_id = u.organization_id
+           WHERE u.organization_id = ?
+             AND COALESCE(u.is_deleted, 0) = 0
+             AND COALESCE(r.name, NULLIF(u.persistent_role, '')) IN ('org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'others')
+           GROUP BY u.id
+           ORDER BY u.full_name ASC`,
+          [orgId]
+        );
+
+        const filtered = rows.filter((item) => {
+          const empCode = String(item.employee_code || '').toLowerCase();
+          const loginId = String(item.login_user_id || '').toLowerCase();
+          const userIdStr = String(item.user_id || '');
+          const fullName = String(item.full_name || '').toLowerCase();
+          const desig = String(item.designation || '').toLowerCase();
+          const dept = String(item.department || '').toLowerCase();
+          const role = String(item.role || '').toLowerCase();
+
+          if (
+            q &&
+            !empCode.includes(q) &&
+            !loginId.includes(q) &&
+            !userIdStr.includes(q) &&
+            !fullName.includes(q) &&
+            !desig.includes(q) &&
+            !dept.includes(q)
+          ) {
+            return false;
+          }
+          if (staffIdFilter && !empCode.includes(staffIdFilter) && !loginId.includes(staffIdFilter) && !userIdStr.includes(staffIdFilter)) {
+            return false;
+          }
+          if (nameFilter && !fullName.includes(nameFilter)) {
+            return false;
+          }
+          if (designationFilter && !desig.includes(designationFilter)) {
+            return false;
+          }
+          if (roleFilter && roleFilter !== 'all' && role !== roleFilter) {
+            return false;
+          }
+          return true;
+        });
+
+        res.json({ staff: filtered });
+      } catch (err) {
+        console.error('Load service book directory failed:', err);
+        res.status(500).json({ error: 'Failed to load staff service book directory.' });
+      }
+    }
+  );
+
   // 2. View Specific Employee Service Book
   app.get('/api/org/service-book/:userId', requireAuth, requireRole(ALL_EMPLOYEE_ROLES), async (req: AuthRequest, res: Response) => {
     try {

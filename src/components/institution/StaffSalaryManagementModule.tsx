@@ -12,6 +12,7 @@ import {
   Eye,
   FileSpreadsheet,
   History,
+  Lock,
   MinusCircle,
   Plus,
   Printer,
@@ -30,7 +31,7 @@ import { ApiError, apiFetch } from '../../lib/api';
 import { exportToExcelXlsx } from '../../lib/excel';
 import { downloadTableReportPdf } from '../../lib/pdf';
 
-export type SalarySubTabId = 'profiles' | 'sheets' | 'deductions' | 'payments' | 'increments';
+export type SalarySubTabId = 'profiles' | 'sheets' | 'distribution' | 'deductions' | 'payments' | 'increments';
 
 interface StaffSalaryProfile {
   user_id: number;
@@ -422,6 +423,7 @@ export function StaffSalaryManagementModule({
     if (!editingStaff) return;
     const finalDesignation =
       formIsOthersRole && formCustomDesignation.trim() ? formCustomDesignation.trim() : formDesignation;
+    const finalSalary = editingStaff.salary_profile_id ? Number(editingStaff.basic_salary ?? 0) : Number(formBasicSalary);
     setSaving(true);
     try {
       await apiFetch('/api/org/staff-salaries', {
@@ -430,7 +432,7 @@ export function StaffSalaryManagementModule({
           userId: editingStaff.user_id,
           designation: finalDesignation,
           joiningDate: formJoiningDate,
-          basicSalary: Number(formBasicSalary),
+          basicSalary: finalSalary,
           employmentStatus: formEmploymentStatus,
         }),
       });
@@ -981,7 +983,7 @@ export function StaffSalaryManagementModule({
               <span>Service Book</span>
             </button>
           )}
-          {isAdminOrAcademic && (
+          {isAdminOrAcademic && !row.salary_profile_id && (
             <button
               type="button"
               onClick={() => {
@@ -997,7 +999,7 @@ export function StaffSalaryManagementModule({
               }}
               className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded transition-colors cursor-pointer"
             >
-              {row.salary_profile_id ? 'Edit Salary' : 'Assign Salary'}
+              Assign Initial Salary
             </button>
           )}
         </div>
@@ -1123,17 +1125,22 @@ export function StaffSalaryManagementModule({
   ];
 
   const subNavItems = useMemo(() => {
-    const base: Array<{ id: SalarySubTabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-      { id: 'profiles', label: `Staff Salary Records (${staffList.length})`, icon: Users },
-      { id: 'sheets', label: `Monthly Sheets & Distribution (${salarySheets.length})`, icon: FileSpreadsheet },
-      { id: 'deductions', label: `Deductions (${deductionsList.length})`, icon: MinusCircle },
-      { id: 'payments', label: `Payment History (${paymentHistory.length})`, icon: History },
+    return [
+      { id: 'profiles' as SalarySubTabId, label: 'Staff Salary Records', count: staffList.length, icon: Users },
+      { id: 'sheets' as SalarySubTabId, label: 'Monthly Sheet', count: salarySheets.length, icon: FileSpreadsheet },
+      { id: 'distribution' as SalarySubTabId, label: 'Distribution', count: sheetRecords.length, icon: Wallet },
+      { id: 'deductions' as SalarySubTabId, label: 'Deduction', count: deductionsList.length, icon: MinusCircle },
+      { id: 'payments' as SalarySubTabId, label: 'Payment History', count: paymentHistory.length, icon: History },
+      { id: 'increments' as SalarySubTabId, label: 'Salary Increment', count: increments.length, icon: ArrowUpRight },
     ];
-    if (isAdminOrAcademic) {
-      base.push({ id: 'increments', label: `Salary Increments (${increments.length})`, icon: ArrowUpRight });
-    }
-    return base;
-  }, [staffList.length, salarySheets.length, deductionsList.length, paymentHistory.length, increments.length, isAdminOrAcademic]);
+  }, [
+    staffList.length,
+    salarySheets.length,
+    sheetRecords.length,
+    deductionsList.length,
+    paymentHistory.length,
+    increments.length,
+  ]);
 
   const unpaidRecordsInActiveSheet = useMemo(
     () => sheetRecords.filter((r) => r.payment_status !== 'paid'),
@@ -1153,66 +1160,86 @@ export function StaffSalaryManagementModule({
         </div>
       )}
 
-      {/* Accounts & Fees Style Sub-navigation & Action Strip */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+      {/* Redesigned Top Navigation Menu (Two Clean Horizontal Rows, No Horizontal Scrolling) */}
+      <div className="bg-white border border-slate-200/90 rounded-xl p-3 shadow-xs space-y-3">
+        {/* First Row – Staff Salary Records (Aligned from the left side) */}
         {!hideSubTabs ? (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             {subNavItems.map((item) => {
               const Icon = item.icon;
+              const isActive = subTab === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setSubTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border whitespace-nowrap transition-colors cursor-pointer ${
-                    subTab === item.id
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  className={`inline-flex items-center gap-2 h-9 px-3.5 text-xs font-semibold rounded-lg border whitespace-nowrap transition-all duration-150 shrink-0 cursor-pointer ${
+                    isActive
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                      : 'bg-slate-50/80 hover:bg-slate-100/90 text-slate-700 hover:text-slate-900 border-slate-200/90 shadow-2xs hover:border-slate-300'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? 'text-white' : 'text-slate-500'}`} />
                   <span>{item.label}</span>
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[20px] px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold shrink-0 transition-colors ${
+                      isActive
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {item.count}
+                  </span>
                 </button>
               );
             })}
           </div>
         ) : (
-          <div>
-            <h2 className="text-base font-semibold text-slate-900">
+          <div className="flex items-center gap-2 px-1">
+            <h2 className="text-sm font-bold text-slate-900">
               {subNavItems.find((i) => i.id === subTab)?.label || 'Staff & Teacher Salary'}
             </h2>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isAdminOrAcademic && (
+        {/* Second Row – Salary Processing (Three Evenly Spaced Menu Items) */}
+        <div className="pt-2.5 border-t border-slate-100">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <button
               type="button"
               onClick={() => setPrepareModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 h-10 px-4 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 border border-teal-700 hover:border-teal-800 rounded-lg shadow-xs transition-all duration-150 cursor-pointer active:scale-[0.99]"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4 stroke-[2.5]" />
               <span>Prepare Salary Sheet</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={() => setDeductionModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
-          >
-            <MinusCircle className="w-3.5 h-3.5 text-rose-600" />
-            <span>Apply Deduction</span>
-          </button>
-          {isAdminOrAcademic && (
             <button
               type="button"
-              onClick={() => setIncrementModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
+              onClick={() => {
+                setDeductionStaffUserId(0);
+                setDeductionAmount('');
+                setDeductionReason('');
+                setDeductionModalOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-2 h-10 px-4 text-xs font-semibold text-rose-800 bg-rose-50/90 hover:bg-rose-100 border border-rose-200/90 hover:border-rose-300 rounded-lg shadow-2xs transition-all duration-150 cursor-pointer active:scale-[0.99]"
             >
-              <ArrowUpRight className="w-3.5 h-3.5 text-emerald-700" />
+              <MinusCircle className="w-4 h-4 text-rose-600 stroke-[2.2]" />
+              <span>Apply Deduction</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIncrementStaffUserId(0);
+                setIncrementAmount('');
+                setIncrementReason('');
+                setIncrementModalOpen(true);
+              }}
+              className="inline-flex items-center justify-center gap-2 h-10 px-4 text-xs font-semibold text-emerald-800 bg-emerald-50/90 hover:bg-emerald-100 border border-emerald-200/90 hover:border-emerald-300 rounded-lg shadow-2xs transition-all duration-150 cursor-pointer active:scale-[0.99]"
+            >
+              <ArrowUpRight className="w-4 h-4 text-emerald-700 stroke-[2.5]" />
               <span>Increment Proposal</span>
             </button>
-          )}
+          </div>
         </div>
       </div>
 
@@ -1382,14 +1409,13 @@ export function StaffSalaryManagementModule({
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => loadSheetDetails(sh.id)}
-                        className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-blue-700 text-white'
-                            : 'text-blue-700 bg-blue-50 hover:bg-blue-100'
-                        }`}
+                        onClick={async () => {
+                          await loadSheetDetails(sh.id);
+                          setSubTab('distribution');
+                        }}
+                        className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded transition-colors cursor-pointer"
                       >
-                        {isSelected ? 'Viewing Sheet' : 'View & Distribute'}
+                        View &amp; Distribute
                       </button>
                       {isAdminOrAcademic && sh.status === 'prepared' && (
                         <button
@@ -1424,15 +1450,90 @@ export function StaffSalaryManagementModule({
               })}
             </div>
           )}
+        </div>
+      )}
 
+      {/* TAB: SALARY DISTRIBUTION */}
+      {subTab === 'distribution' && (
+        <div className="space-y-6">
+          <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">
+                Salary Payout &amp; Distribution
+              </h2>
+              <p className="text-xs text-slate-500">
+                Process monthly salary payouts, apply deductions, and record disbursement methods.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-medium text-slate-600">Year:</label>
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-900"
+                >
+                  {[2024, 2025, 2026, 2027, 2028].map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {salarySheets.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label className="text-xs font-medium text-slate-600">Sheet:</label>
+                  <select
+                    value={activeSheetId || ''}
+                    onChange={(e) => {
+                      const id = Number(e.target.value);
+                      if (id) loadSheetDetails(id);
+                    }}
+                    className="px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 rounded-md text-slate-900"
+                  >
+                    {salarySheets.map((sh) => (
+                      <option key={sh.id} value={sh.id}>
+                        {MONTH_NAMES[sh.salary_month - 1]} {sh.salary_year} ({sh.status.toUpperCase()})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {salarySheets.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
+              <p className="text-sm font-medium text-slate-900">No salary sheets available for {selectedYear}</p>
+              <p className="text-xs text-slate-500 mt-1">
+                Please prepare a monthly salary sheet first before managing salary distribution.
+              </p>
+              <button
+                type="button"
+                onClick={() => setPrepareModalOpen(true)}
+                className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-lg shadow-xs cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Prepare Salary Sheet</span>
+              </button>
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
+              <p className="text-sm font-medium text-slate-900">Select a monthly salary sheet to view distribution</p>
+            </div>
+          )}
           {activeSheetId && selectedSheetMeta && (
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
-                  <h3 className="text-base font-semibold text-slate-900">
-                    Salary Sheet &amp; Distribution: {MONTH_NAMES[selectedSheetMeta.salary_month - 1]}{' '}
-                    {selectedSheetMeta.salary_year}
-                  </h3>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-base font-semibold text-slate-900">
+                      Distribution Sheet: {MONTH_NAMES[selectedSheetMeta.salary_month - 1]}{' '}
+                      {selectedSheetMeta.salary_year}
+                    </h3>
+                    <StatusText status={selectedSheetMeta.status} />
+                  </div>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Select unpaid staff rows to process salary payout, apply deductions, or print the register.
                   </p>
@@ -1794,8 +1895,8 @@ export function StaffSalaryManagementModule({
         </div>
       )}
 
-      {/* TAB 5: SALARY INCREMENT PROPOSALS (Admins & Academic Admins only) */}
-      {subTab === 'increments' && isAdminOrAcademic && (
+      {/* TAB 5: SALARY INCREMENT PROPOSALS */}
+      {subTab === 'increments' && (
         <div className="space-y-4">
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
@@ -1805,13 +1906,15 @@ export function StaffSalaryManagementModule({
                   Approving an increment updates the employee&apos;s monthly salary and preserves a historical revision entry.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIncrementModalOpen(true)}
-                className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
-              >
-                New Increment Proposal
-              </button>
+              {isAdminOrAcademic && (
+                <button
+                  type="button"
+                  onClick={() => setIncrementModalOpen(true)}
+                  className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md cursor-pointer whitespace-nowrap"
+                >
+                  New Increment Proposal
+                </button>
+              )}
             </div>
 
             {increments.length === 0 ? (
@@ -1862,7 +1965,7 @@ export function StaffSalaryManagementModule({
                           <StatusText status={inc.status} />
                         </td>
                         <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                          {inc.status === 'pending_approval' && (
+                          {isAdminOrAcademic && inc.status === 'pending_approval' ? (
                             <>
                               <button
                                 type="button"
@@ -1882,6 +1985,8 @@ export function StaffSalaryManagementModule({
                                 Reject
                               </button>
                             </>
+                          ) : (
+                            <span className="text-xs text-slate-400 font-mono">—</span>
                           )}
                         </td>
                       </tr>
@@ -2121,16 +2226,64 @@ export function StaffSalaryManagementModule({
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">Monthly Salary (BDT)</label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-medium text-slate-700">Monthly Salary (BDT)</label>
+                {editingStaff?.salary_profile_id && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                    <Lock className="w-3 h-3" /> Locked
+                  </span>
+                )}
+              </div>
               <input
                 type="number"
                 min="0"
                 step="100"
                 required
+                disabled={Boolean(editingStaff?.salary_profile_id)}
+                readOnly={Boolean(editingStaff?.salary_profile_id)}
                 value={formBasicSalary}
                 onChange={(e) => setFormBasicSalary(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md text-slate-900 font-mono"
+                className={`w-full px-3 py-2 text-sm border rounded-md font-mono ${
+                  editingStaff?.salary_profile_id
+                    ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                    : 'bg-white border-slate-300 text-slate-900'
+                }`}
               />
+              {editingStaff?.salary_profile_id && (
+                <div className="mt-2 p-2.5 rounded-md bg-amber-50 border border-amber-200 text-xs text-amber-800 space-y-1.5">
+                  <p className="font-medium">
+                    Staff salary records cannot be edited directly. Salary changes can only be made through the Deduction Process or Increment Proposal Process.
+                  </p>
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileModalOpen(false);
+                        setDeductionStaffUserId(editingStaff.user_id);
+                        setDeductionAmount('');
+                        setDeductionReason('');
+                        setDeductionModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold text-rose-800 bg-rose-100 hover:bg-rose-200 rounded border border-rose-300 transition-colors cursor-pointer"
+                    >
+                      Apply Deduction
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileModalOpen(false);
+                        setIncrementStaffUserId(editingStaff.user_id);
+                        setIncrementAmount('');
+                        setIncrementReason('');
+                        setIncrementModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 text-xs font-semibold text-emerald-800 bg-emerald-100 hover:bg-emerald-200 rounded border border-emerald-300 transition-colors cursor-pointer"
+                    >
+                      Propose Increment
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

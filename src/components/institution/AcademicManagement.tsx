@@ -846,11 +846,11 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
         sectionId: userForm.sectionId ? Number(userForm.sectionId) : null,
         ...(isStaffTarget
           ? {
-              basicSalary: userForm.basicSalary !== '' ? Number(userForm.basicSalary) : 0,
+              ...(!editingUser
+                ? { basicSalary: userForm.basicSalary !== '' ? Number(userForm.basicSalary) : 0 }
+                : {}),
               joiningDate: userForm.joiningDate,
               employmentStatus: userForm.employmentStatus,
-              salaryEffectiveDate: userForm.salaryEffectiveDate,
-              salaryChangeReason: userForm.salaryChangeReason,
             }
           : {}),
       };
@@ -3971,18 +3971,36 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
               </div>
               <div className="grid sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">
-                    Monthly Salary (BDT)
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-medium text-slate-700">
+                      Monthly Salary (BDT)
+                    </label>
+                    {editingUser && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">
+                        <Lock className="w-3 h-3" /> Locked
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min="0"
                     step="100"
+                    disabled={Boolean(editingUser)}
+                    readOnly={Boolean(editingUser)}
                     value={userForm.basicSalary}
-                    onChange={(e) => setUserForm({ ...userForm, basicSalary: e.target.value })}
+                    onChange={!editingUser ? (e) => setUserForm({ ...userForm, basicSalary: e.target.value }) : undefined}
                     placeholder="e.g. 15000"
-                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                    className={`w-full px-3 py-2 text-sm font-mono border rounded-md ${
+                      editingUser
+                        ? 'bg-slate-100 border-slate-200 text-slate-600 cursor-not-allowed'
+                        : 'bg-white border-slate-300 text-slate-900'
+                    }`}
                   />
+                  {editingUser && (
+                    <p className="text-[11px] text-amber-700 mt-1 font-medium">
+                      Staff salary records cannot be edited directly. Salary changes can only be made through the Deduction Process or Increment Proposal Process.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">Joining Date</label>
@@ -4045,36 +4063,6 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                   )}
                 </div>
               )}
-              {editingUser &&
-                userForm.basicSalary !== '' &&
-                Number(userForm.basicSalary) !== Number(editingUser.basic_salary ?? 0) && (
-                  <div className="grid sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Salary Change Effective Date *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={userForm.salaryEffectiveDate}
-                        onChange={(e) => setUserForm({ ...userForm, salaryEffectiveDate: e.target.value })}
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        Salary Revision Reason
-                      </label>
-                      <input
-                        type="text"
-                        value={userForm.salaryChangeReason}
-                        onChange={(e) => setUserForm({ ...userForm, salaryChangeReason: e.target.value })}
-                        placeholder="e.g. Annual adjustment, promotion, contract revision"
-                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-                      />
-                    </div>
-                  </div>
-                )}
             </div>
           )}
 

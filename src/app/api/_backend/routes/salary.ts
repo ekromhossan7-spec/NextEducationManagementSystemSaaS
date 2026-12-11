@@ -107,15 +107,24 @@ export function registerSalaryRoutes(app: Express): void {
 
         if (existingProfile) {
           const prevSalary = Number(existingProfile.basic_salary || 0);
+          if (
+            req.body?.basicSalary !== undefined &&
+            req.body?.basicSalary !== '' &&
+            Number(req.body.basicSalary) !== prevSalary
+          ) {
+            throw new Error(
+              'Staff salary records cannot be edited directly. Salary changes can only be made through the Deduction Process or Increment Proposal Process.'
+            );
+          }
           const prevDesig = String(existingProfile.designation || '');
           const prevDept = String(existingProfile.department || '');
           const resolvedDept = req.body?.department !== undefined ? department : prevDept;
           const resolvedCode = req.body?.employeeCode !== undefined ? employeeCode : (existingProfile.employee_code || employeeCode);
           await execSql(
             `UPDATE staff_salary_profiles
-             SET employee_code = ?, designation = ?, department = ?, joining_date = ?, basic_salary = ?, employment_status = ?, updated_at = datetime('now')
+             SET employee_code = ?, designation = ?, department = ?, joining_date = ?, employment_status = ?, updated_at = datetime('now')
              WHERE user_id = ? AND organization_id = ?`,
-            [resolvedCode, designation, resolvedDept, joiningDate, basicSalary, employmentStatus, userId, orgId],
+            [resolvedCode, designation, resolvedDept, joiningDate, employmentStatus, userId, orgId],
             tx
           );
 
@@ -128,25 +137,6 @@ export function registerSalaryRoutes(app: Express): void {
                  effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
                ) VALUES (?, ?, 'designation_change', ?, ?, ?, ?, ?, 'Designation updated in salary profile', '', 'system', 'approved', ?, ?, datetime('now'))`,
               [orgId, userId, prevDesig, designation, prevDept, resolvedDept, new Date().toISOString().slice(0, 10), req.user!.id, req.user!.id],
-              tx
-            );
-          }
-
-          if (prevSalary !== basicSalary) {
-            await execSql(
-              `INSERT INTO salary_history (organization_id, staff_user_id, previous_salary, new_salary, change_type, effective_date, reason, changed_by)
-               VALUES (?, ?, ?, ?, 'adjustment', ?, ?, ?)`,
-              [orgId, userId, prevSalary, basicSalary, joiningDate, 'Salary profile update by administrator', req.user!.id],
-              tx
-            );
-            await execSql(
-              `INSERT INTO employee_service_events (
-                 organization_id, employee_user_id, event_type,
-                 previous_designation, new_designation,
-                 previous_salary, new_salary,
-                 effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
-               ) VALUES (?, ?, 'other', ?, ?, ?, ?, ?, 'Salary profile updated by administrator', '', 'system', 'approved', ?, ?, datetime('now'))`,
-              [orgId, userId, prevDesig || designation, designation, prevSalary, basicSalary, joiningDate, req.user!.id, req.user!.id],
               tx
             );
           }

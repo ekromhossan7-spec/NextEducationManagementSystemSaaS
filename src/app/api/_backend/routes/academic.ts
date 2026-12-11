@@ -2953,10 +2953,20 @@ export function registerAcademicRoutes(app: Express): void {
             req.body?.joiningDate !== undefined && isValidIsoDate(req.body.joiningDate)
               ? String(req.body.joiningDate).trim()
               : existingSal?.joining_date || getTodayIsoDate();
-          const nextBasic =
-            req.body?.basicSalary !== undefined && req.body?.basicSalary !== ''
-              ? Number(req.body.basicSalary)
-              : Number(existingSal?.basic_salary ?? 0);
+          const prevBasic = Number(existingSal?.basic_salary ?? 0);
+          if (
+            existingSal &&
+            req.body?.basicSalary !== undefined &&
+            req.body?.basicSalary !== '' &&
+            Number(req.body.basicSalary) !== prevBasic
+          ) {
+            res.status(400).json({
+              error:
+                'Staff salary records cannot be edited directly. Salary changes can only be made through the Deduction Process or Increment Proposal Process.',
+            });
+            return;
+          }
+          const nextBasic = prevBasic;
           const rawNextEmpStatus =
             req.body?.employmentStatus !== undefined
               ? sanitizeText(req.body.employmentStatus, 20).toLowerCase()
@@ -2964,21 +2974,15 @@ export function registerAcademicRoutes(app: Express): void {
           const nextEmpStatus = ['active', 'inactive', 'terminated', 'resigned'].includes(rawNextEmpStatus)
             ? rawNextEmpStatus
             : 'active';
-          const effectiveDate = isValidIsoDate(req.body?.salaryEffectiveDate)
-            ? String(req.body.salaryEffectiveDate).trim()
-            : getTodayIsoDate();
-          const salaryReason =
-            sanitizeText(req.body?.salaryChangeReason, 240) || 'Salary updated from staff profile';
 
           if (existingSal) {
-            const prevBasic = Number(existingSal.basic_salary ?? 0);
             const prevSalDesig = String(existingSal.designation || '');
             const prevSalDept = String(existingSal.department || '');
             await execSql(
               `UPDATE staff_salary_profiles
-               SET employee_code = ?, designation = ?, department = ?, photo_url = ?, joining_date = ?, basic_salary = ?, employment_status = ?, updated_at = datetime('now')
+               SET employee_code = ?, designation = ?, department = ?, photo_url = ?, joining_date = ?, employment_status = ?, updated_at = datetime('now')
                WHERE user_id = ? AND organization_id = ?`,
-              [nextSalEmpCode, nextSalDesig, nextSalDept, nextSalPhoto, nextJoining, nextBasic, nextEmpStatus, targetId, orgId],
+              [nextSalEmpCode, nextSalDesig, nextSalDept, nextSalPhoto, nextJoining, nextEmpStatus, targetId, orgId],
               tx
             );
 
@@ -3007,40 +3011,6 @@ export function registerAcademicRoutes(app: Express): void {
                 tx
               );
             }
-
-            if (req.body?.basicSalary !== undefined && req.body?.basicSalary !== '' && prevBasic !== nextBasic) {
-              await execSql(
-                `INSERT INTO salary_history (organization_id, staff_user_id, previous_salary, new_salary, change_type, effective_date, reason, changed_by)
-                 VALUES (?, ?, ?, ?, 'adjustment', ?, ?, ?)`,
-                [orgId, targetId, prevBasic, nextBasic, effectiveDate, salaryReason, req.user!.id],
-                tx
-              );
-              await execSql(
-                `INSERT INTO employee_service_events (
-                   organization_id, employee_user_id, event_type,
-                   previous_designation, new_designation,
-                   previous_salary, new_salary,
-                   effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
-                 ) VALUES (?, ?, 'other', ?, ?, ?, ?, ?, ?, 'Direct monthly salary profile adjustment by administrator', 'system', 'approved', ?, ?, datetime('now'))`,
-                [orgId, targetId, prevSalDesig || nextSalDesig, nextSalDesig, prevBasic, nextBasic, effectiveDate, salaryReason, req.user!.id, req.user!.id],
-                tx
-              );
-              await logAuditEvent({
-                organizationId: orgId,
-                actor: req.user!,
-                actionType: 'UPDATE',
-                module: 'SalaryManagement',
-                entityType: 'StaffSalaryProfile',
-                entityId: targetId,
-                entityLabel: fullName,
-                fieldName: 'basic_salary',
-                previousValue: String(prevBasic),
-                newValue: String(nextBasic),
-                reason: `${salaryReason} (Effective: ${effectiveDate})`,
-                correlationId: corrId,
-                ipAddress: clientIp,
-              }, tx);
-            }
           } else {
             await execSql(
               `INSERT INTO staff_salary_profiles (
@@ -3052,7 +3022,7 @@ export function registerAcademicRoutes(app: Express): void {
             await execSql(
               `INSERT INTO salary_history (organization_id, staff_user_id, previous_salary, new_salary, change_type, effective_date, reason, changed_by)
                VALUES (?, ?, 0, ?, 'initial', ?, ?, ?)`,
-              [orgId, targetId, nextBasic, effectiveDate, salaryReason, req.user!.id],
+              [orgId, targetId, nextBasic, nextJoining, 'Initial salary assignment', req.user!.id],
               tx
             );
             await execSql(
