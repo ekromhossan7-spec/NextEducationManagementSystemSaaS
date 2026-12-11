@@ -36,7 +36,8 @@ import {
 import { uploadImageToR2 } from '../r2Storage';
 import { buildStudentAcademicHistory } from './exams';
 
-const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin'];
+const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin', 'others'];
+const SALARY_PROFILE_ROLES: RoleName[] = ['org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'others'];
 
 const ROLE_DISPLAY_NAMES: Record<string, string> = {
   org_admin: 'Institution Admin',
@@ -45,6 +46,7 @@ const ROLE_DISPLAY_NAMES: Record<string, string> = {
   teacher: 'Teacher',
   student: 'Student',
   guardian: 'Guardian',
+  others: 'Others',
 };
 
 async function attachStudentCredentialFields<T extends Record<string, unknown>>(
@@ -1367,11 +1369,17 @@ export function registerAcademicRoutes(app: Express): void {
           `SELECT
              u.id, u.full_name, COALESCE(u.email, '') as email, COALESCE(u.login_user_id, '') as login_user_id, u.status, u.created_at,
              COALESCE(NULLIF(u.mobile, ''), NULLIF(tp.mobile, ''), NULLIF(sp.guardian_phone, ''), '') as mobile,
-             tp.employee_code, tp.designation, tp.department, tp.qualification, tp.mobile as teacher_mobile, tp.address as teacher_address, tp.hire_date,
+             COALESCE(NULLIF(ssp.employee_code, ''), tp.employee_code, '') as employee_code,
+             COALESCE(NULLIF(tp.designation, ''), NULLIF(ssp.designation, ''), '') as designation,
+             COALESCE(NULLIF(ssp.department, ''), tp.department, '') as department,
+             tp.qualification, tp.mobile as teacher_mobile, tp.address as teacher_address, tp.hire_date,
+             ssp.id as salary_profile_id, ssp.basic_salary, ssp.initial_salary, ssp.joining_date, ssp.employment_status,
              sp.student_code, sp.admission_number, sp.roll_number, sp.full_name_en,
              sp.class_id, sp.section_id, sp.session_id,
              sp.group_name, sp.shift_name, sp.academic_status,
-             sp.admission_date, sp.admission_status, sp.photo_url, sp.documents_json, sp.is_archived,
+             sp.admission_date, sp.admission_status,
+             COALESCE(NULLIF(sp.photo_url, ''), NULLIF(ssp.photo_url, ''), '') as photo_url,
+             sp.documents_json, sp.is_archived,
              sp.date_of_birth, sp.gender, sp.blood_group, sp.religion, sp.nationality, sp.birth_reg_no,
              sp.father_name, sp.father_mobile, sp.mother_name, sp.mother_mobile,
              sp.guardian_name, sp.guardian_phone, sp.guardian_email, sp.guardian_relation, sp.guardian_address,
@@ -1383,6 +1391,7 @@ export function registerAcademicRoutes(app: Express): void {
              ses.name as session_name
            FROM users u
            LEFT JOIN teacher_profiles tp ON tp.user_id = u.id AND tp.organization_id = u.organization_id
+           LEFT JOIN staff_salary_profiles ssp ON ssp.user_id = u.id AND ssp.organization_id = u.organization_id
            LEFT JOIN student_profiles sp ON sp.user_id = u.id AND sp.organization_id = u.organization_id
            LEFT JOIN classes c ON c.id = sp.class_id AND c.organization_id = u.organization_id
            LEFT JOIN sections sec ON sec.id = sp.section_id AND sec.organization_id = u.organization_id
@@ -2180,8 +2189,8 @@ export function registerAcademicRoutes(app: Express): void {
 
       const isOrgAdminActor = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
       const allowedCreatableRoles: RoleName[] = isOrgAdminActor
-        ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'student', 'guardian']
-        : ['teacher', 'student', 'guardian'];
+        ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'student', 'guardian', 'others']
+        : ['teacher', 'student', 'guardian', 'others'];
 
       if (!allowedCreatableRoles.includes(role)) {
         res.status(403).json({ error: 'You do not have permission to create an account with this role.' });
@@ -2191,6 +2200,28 @@ export function registerAcademicRoutes(app: Express): void {
         res.status(400).json({ error: 'Full name must be at least 2 characters.' });
         return;
       }
+
+      const isSalaryStaffRole = SALARY_PROFILE_ROLES.includes(role);
+      const customOrStaffDesignation = sanitizeText(req.body?.designation, 120);
+      if (role === 'others' && (!customOrStaffDesignation || customOrStaffDesignation.length < 2)) {
+        res.status(400).json({ error: 'Custom Designation / Position Name is required when role is Others.' });
+        return;
+      }
+      const rawBasicSalary =
+        req.body?.basicSalary !== undefined && req.body?.basicSalary !== '' && req.body?.basicSalary !== null
+          ? Number(req.body.basicSalary)
+          : 0;
+      if (isSalaryStaffRole && (!Number.isFinite(rawBasicSalary) || rawBasicSalary < 0)) {
+        res.status(400).json({ error: 'Monthly Basic Salary (BDT) must be 0 or greater.' });
+        return;
+      }
+      const staffJoiningDate = isValidIsoDate(req.body?.joiningDate)
+        ? String(req.body.joiningDate).trim()
+        : getTodayIsoDate();
+      const rawEmpStatus = sanitizeText(req.body?.employmentStatus, 20).toLowerCase();
+      const staffEmploymentStatus = ['active', 'inactive', 'terminated', 'resigned'].includes(rawEmpStatus)
+        ? rawEmpStatus
+        : status;
 
       const isStaffCredRole = STAFF_CREDENTIAL_ROLES.includes(role);
       const isAutoCredRole = role === 'student' || isStaffCredRole;
@@ -2280,14 +2311,14 @@ export function registerAcademicRoutes(app: Express): void {
       }
 
       let safePhotoUrl = '';
-      if (role === 'student' && req.body?.photoUrl) {
+      if ((role === 'student' || isSalaryStaffRole) && req.body?.photoUrl) {
         try {
           safePhotoUrl = sanitizeLogoUrl(req.body.photoUrl);
           if (safePhotoUrl) {
-            safePhotoUrl = await uploadImageToR2(safePhotoUrl, 'student-photos');
+            safePhotoUrl = await uploadImageToR2(safePhotoUrl, role === 'student' ? 'student-photos' : 'staff-photos');
           }
         } catch (err) {
-          res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid student photo.' });
+          res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid profile photo.' });
           return;
         }
       }
@@ -2320,21 +2351,70 @@ export function registerAcademicRoutes(app: Express): void {
         if (role === 'teacher') {
           createdEmployeeCode = sanitizeText(req.body?.employeeCode, 40) || `TCH-${String(createdId).padStart(3, '0')}`;
           await execSql(
-            `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, designation, department, qualification, mobile, address)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, designation, department, qualification, mobile, address, hire_date)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               createdId,
               orgId,
               createdEmployeeCode,
-              sanitizeText(req.body?.designation, 80) || 'Assistant Teacher',
+              customOrStaffDesignation || 'Assistant Teacher',
               sanitizeText(req.body?.department, 80),
               sanitizeText(req.body?.qualification, 120),
               sanitizeText(req.body?.mobile, 40),
               sanitizeText(req.body?.address, 200),
+              staffJoiningDate,
             ],
             tx
           );
-        } else if (role === 'student') {
+        }
+
+        if (isSalaryStaffRole) {
+          const staffDesig =
+            customOrStaffDesignation ||
+            (role === 'teacher' ? 'Assistant Teacher' : ROLE_DISPLAY_NAMES[role] || 'Staff');
+          const staffDept = sanitizeText(req.body?.department, 80);
+          const staffEmpCode =
+            createdEmployeeCode ||
+            sanitizeText(req.body?.employeeCode, 40) ||
+            `EMP-${String(createdId).padStart(3, '0')}`;
+          await execSql(
+            `INSERT INTO staff_salary_profiles (
+               organization_id, user_id, employee_code, designation, department, photo_url, joining_date, basic_salary, initial_salary, employment_status
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              orgId,
+              createdId,
+              staffEmpCode,
+              staffDesig,
+              staffDept,
+              safePhotoUrl,
+              staffJoiningDate,
+              rawBasicSalary,
+              rawBasicSalary,
+              staffEmploymentStatus,
+            ],
+            tx
+          );
+          await execSql(
+            `INSERT INTO salary_history (organization_id, staff_user_id, previous_salary, new_salary, change_type, effective_date, reason, changed_by)
+             VALUES (?, ?, 0, ?, 'initial', ?, ?, ?)`,
+            [orgId, createdId, rawBasicSalary, staffJoiningDate, 'Initial salary assignment on account creation', req.user!.id],
+            tx
+          );
+          await execSql(
+            `INSERT INTO employee_service_events (
+               organization_id, employee_user_id, event_type,
+               previous_designation, new_designation,
+               previous_department, new_department,
+               previous_salary, new_salary,
+               effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
+             ) VALUES (?, ?, 'appointment', '', ?, '', ?, NULL, ?, ?, 'Initial appointment', 'Recorded on employee onboarding', 'system', 'approved', ?, ?, datetime('now'))`,
+            [orgId, createdId, staffDesig, staffDept, rawBasicSalary, staffJoiningDate, req.user!.id, req.user!.id],
+            tx
+          );
+        }
+
+        if (role === 'student') {
           const settings = await getInstitutionSettings(orgId, tx);
           const admPrefix = settings.studentConfig.admissionNumberPrefix || 'ADM-';
           createdStudentCode = requestedStudentCode || (await generateUniqueStudentCode(orgId, tx));
@@ -2573,8 +2653,8 @@ export function registerAcademicRoutes(app: Express): void {
 
       const callerIsOrgAdmin = ORG_ADMIN_ROLES.some((r) => hasRole(req.user, r));
       const allowedManagedRoles: RoleName[] = callerIsOrgAdmin
-        ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'student', 'guardian']
-        : ['teacher', 'student', 'guardian'];
+        ? ['org_admin', 'academic_admin', 'accountant', 'teacher', 'student', 'guardian', 'others']
+        : ['teacher', 'student', 'guardian', 'others'];
 
       if (!callerIsOrgAdmin && !target.roles.some((r) => allowedManagedRoles.includes(r))) {
         res.status(403).json({ error: 'Academic Admins cannot modify institution-level admin or accountant accounts.' });
@@ -2599,18 +2679,34 @@ export function registerAcademicRoutes(app: Express): void {
       const status = req.body?.status === 'active' || req.body?.status === 'inactive' ? req.body.status : target.status;
       const userMobile = req.body?.mobile !== undefined ? sanitizeText(req.body.mobile, 40) : undefined;
       const targetIsStudent = target.roles.includes('student') || nextRole === 'student';
+      const targetIsSalaryStaff = SALARY_PROFILE_ROLES.includes(nextRole);
+      const targetAllowsOptionalEmail = targetIsStudent || STAFF_CREDENTIAL_ROLES.includes(nextRole);
 
       if (!fullName) {
         res.status(400).json({ error: 'Valid name is required.' });
         return;
       }
-      if (!targetIsStudent && !isValidEmail(email)) {
+      if (!targetAllowsOptionalEmail && !isValidEmail(email)) {
         res.status(400).json({ error: 'Valid email is required.' });
         return;
       }
       if (email && !isValidEmail(email)) {
         res.status(400).json({ error: 'Invalid email format.' });
         return;
+      }
+      if (nextRole === 'others' && req.body?.designation !== undefined) {
+        const desigCheck = sanitizeText(req.body.designation, 120);
+        if (!desigCheck || desigCheck.length < 2) {
+          res.status(400).json({ error: 'Custom Designation / Position Name is required for Others role.' });
+          return;
+        }
+      }
+      if (targetIsSalaryStaff && req.body?.basicSalary !== undefined && req.body?.basicSalary !== '') {
+        const parsedSal = Number(req.body.basicSalary);
+        if (!Number.isFinite(parsedSal) || parsedSal < 0) {
+          res.status(400).json({ error: 'Monthly Basic Salary (BDT) must be 0 or greater.' });
+          return;
+        }
       }
 
       if (email) {
@@ -2809,7 +2905,171 @@ export function registerAcademicRoutes(app: Express): void {
             [nextEmpCode, nextDesig, nextDept, nextQual, nextMobile, nextAddress, targetId, orgId],
             tx
           );
-        } else if (targetIsStudent) {
+        }
+
+        if (
+          targetIsSalaryStaff &&
+          (req.body?.basicSalary !== undefined ||
+            req.body?.joiningDate !== undefined ||
+            req.body?.designation !== undefined ||
+            req.body?.department !== undefined ||
+            req.body?.employeeCode !== undefined ||
+            req.body?.photoUrl !== undefined ||
+            req.body?.employmentStatus !== undefined ||
+            hasExplicitRoleChange)
+        ) {
+          const existingSal = await queryOne<{
+            id: number;
+            employee_code: string;
+            designation: string;
+            department: string;
+            photo_url: string;
+            joining_date: string;
+            basic_salary: number;
+            initial_salary: number | null;
+            employment_status: string;
+          }>('SELECT * FROM staff_salary_profiles WHERE user_id = ? AND organization_id = ?', [targetId, orgId], tx);
+
+          const defaultDesig =
+            nextRole === 'teacher' ? 'Assistant Teacher' : ROLE_DISPLAY_NAMES[nextRole] || 'Staff';
+          const nextSalDesig =
+            req.body?.designation !== undefined
+              ? sanitizeText(req.body.designation, 120) || existingSal?.designation || defaultDesig
+              : existingSal?.designation || defaultDesig;
+          const nextSalDept =
+            req.body?.department !== undefined
+              ? sanitizeText(req.body.department, 80)
+              : existingSal?.department || '';
+          const nextSalEmpCode =
+            req.body?.employeeCode !== undefined
+              ? sanitizeText(req.body.employeeCode, 40) || existingSal?.employee_code || `EMP-${String(targetId).padStart(3, '0')}`
+              : existingSal?.employee_code || `EMP-${String(targetId).padStart(3, '0')}`;
+          let nextSalPhoto = existingSal?.photo_url || '';
+          if (req.body?.photoUrl !== undefined) {
+            const cleanedPhoto = sanitizeLogoUrl(req.body.photoUrl);
+            nextSalPhoto = cleanedPhoto ? await uploadImageToR2(cleanedPhoto, 'staff-photos') : '';
+          }
+          const nextJoining =
+            req.body?.joiningDate !== undefined && isValidIsoDate(req.body.joiningDate)
+              ? String(req.body.joiningDate).trim()
+              : existingSal?.joining_date || getTodayIsoDate();
+          const nextBasic =
+            req.body?.basicSalary !== undefined && req.body?.basicSalary !== ''
+              ? Number(req.body.basicSalary)
+              : Number(existingSal?.basic_salary ?? 0);
+          const rawNextEmpStatus =
+            req.body?.employmentStatus !== undefined
+              ? sanitizeText(req.body.employmentStatus, 20).toLowerCase()
+              : existingSal?.employment_status || status;
+          const nextEmpStatus = ['active', 'inactive', 'terminated', 'resigned'].includes(rawNextEmpStatus)
+            ? rawNextEmpStatus
+            : 'active';
+          const effectiveDate = isValidIsoDate(req.body?.salaryEffectiveDate)
+            ? String(req.body.salaryEffectiveDate).trim()
+            : getTodayIsoDate();
+          const salaryReason =
+            sanitizeText(req.body?.salaryChangeReason, 240) || 'Salary updated from staff profile';
+
+          if (existingSal) {
+            const prevBasic = Number(existingSal.basic_salary ?? 0);
+            const prevSalDesig = String(existingSal.designation || '');
+            const prevSalDept = String(existingSal.department || '');
+            await execSql(
+              `UPDATE staff_salary_profiles
+               SET employee_code = ?, designation = ?, department = ?, photo_url = ?, joining_date = ?, basic_salary = ?, employment_status = ?, updated_at = datetime('now')
+               WHERE user_id = ? AND organization_id = ?`,
+              [nextSalEmpCode, nextSalDesig, nextSalDept, nextSalPhoto, nextJoining, nextBasic, nextEmpStatus, targetId, orgId],
+              tx
+            );
+
+            if (prevSalDesig && nextSalDesig && prevSalDesig !== nextSalDesig) {
+              await execSql(
+                `INSERT INTO employee_service_events (
+                   organization_id, employee_user_id, event_type,
+                   previous_designation, new_designation,
+                   previous_department, new_department,
+                   effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
+                 ) VALUES (?, ?, 'designation_change', ?, ?, ?, ?, ?, 'Designation updated from staff profile', '', 'system', 'approved', ?, ?, datetime('now'))`,
+                [orgId, targetId, prevSalDesig, nextSalDesig, prevSalDept, nextSalDept, getTodayIsoDate(), req.user!.id, req.user!.id],
+                tx
+              );
+            }
+
+            if (prevSalDept !== nextSalDept && (prevSalDept || nextSalDept)) {
+              await execSql(
+                `INSERT INTO employee_service_events (
+                   organization_id, employee_user_id, event_type,
+                   previous_designation, new_designation,
+                   previous_department, new_department,
+                   effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
+                 ) VALUES (?, ?, 'department_transfer', ?, ?, ?, ?, ?, 'Department updated from staff profile', '', 'system', 'approved', ?, ?, datetime('now'))`,
+                [orgId, targetId, prevSalDesig || nextSalDesig, nextSalDesig, prevSalDept, nextSalDept, getTodayIsoDate(), req.user!.id, req.user!.id],
+                tx
+              );
+            }
+
+            if (req.body?.basicSalary !== undefined && req.body?.basicSalary !== '' && prevBasic !== nextBasic) {
+              await execSql(
+                `INSERT INTO salary_history (organization_id, staff_user_id, previous_salary, new_salary, change_type, effective_date, reason, changed_by)
+                 VALUES (?, ?, ?, ?, 'adjustment', ?, ?, ?)`,
+                [orgId, targetId, prevBasic, nextBasic, effectiveDate, salaryReason, req.user!.id],
+                tx
+              );
+              await execSql(
+                `INSERT INTO employee_service_events (
+                   organization_id, employee_user_id, event_type,
+                   previous_designation, new_designation,
+                   previous_salary, new_salary,
+                   effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
+                 ) VALUES (?, ?, 'other', ?, ?, ?, ?, ?, ?, 'Direct monthly salary profile adjustment by administrator', 'system', 'approved', ?, ?, datetime('now'))`,
+                [orgId, targetId, prevSalDesig || nextSalDesig, nextSalDesig, prevBasic, nextBasic, effectiveDate, salaryReason, req.user!.id, req.user!.id],
+                tx
+              );
+              await logAuditEvent({
+                organizationId: orgId,
+                actor: req.user!,
+                actionType: 'UPDATE',
+                module: 'SalaryManagement',
+                entityType: 'StaffSalaryProfile',
+                entityId: targetId,
+                entityLabel: fullName,
+                fieldName: 'basic_salary',
+                previousValue: String(prevBasic),
+                newValue: String(nextBasic),
+                reason: `${salaryReason} (Effective: ${effectiveDate})`,
+                correlationId: corrId,
+                ipAddress: clientIp,
+              }, tx);
+            }
+          } else {
+            await execSql(
+              `INSERT INTO staff_salary_profiles (
+                 organization_id, user_id, employee_code, designation, department, photo_url, joining_date, basic_salary, initial_salary, employment_status
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [orgId, targetId, nextSalEmpCode, nextSalDesig, nextSalDept, nextSalPhoto, nextJoining, nextBasic, nextBasic, nextEmpStatus],
+              tx
+            );
+            await execSql(
+              `INSERT INTO salary_history (organization_id, staff_user_id, previous_salary, new_salary, change_type, effective_date, reason, changed_by)
+               VALUES (?, ?, 0, ?, 'initial', ?, ?, ?)`,
+              [orgId, targetId, nextBasic, effectiveDate, salaryReason, req.user!.id],
+              tx
+            );
+            await execSql(
+              `INSERT INTO employee_service_events (
+                 organization_id, employee_user_id, event_type,
+                 previous_designation, new_designation,
+                 previous_department, new_department,
+                 previous_salary, new_salary,
+                 effective_date, reason, comments, record_source, approval_status, created_by, approved_by, approved_at
+               ) VALUES (?, ?, 'appointment', '', ?, '', ?, NULL, ?, ?, 'Initial appointment', 'Recorded when staff profile was initialized', 'system', 'approved', ?, ?, datetime('now'))`,
+              [orgId, targetId, nextSalDesig, nextSalDept, nextBasic, nextJoining, req.user!.id, req.user!.id],
+              tx
+            );
+          }
+        }
+
+        if (targetIsStudent) {
           const prev = await queryOne<Record<string, unknown>>('SELECT * FROM student_profiles WHERE user_id = ?', [targetId], tx);
           const parsePositiveIntOrNull = (val: unknown): number | null => {
             if (val === null || val === undefined || val === '') return null;

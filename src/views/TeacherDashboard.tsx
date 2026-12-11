@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Award,
+  Banknote,
   Bell,
   BookOpen,
+  Briefcase,
   Building2,
   CalendarCheck2,
   ClipboardEdit,
@@ -16,8 +18,10 @@ import {
 } from 'lucide-react';
 import { AssignmentsModule } from '../components/institution/AssignmentsModule';
 import { AttendanceModule } from '../components/institution/AttendanceModule';
+import { EmployeeServiceBook } from '../components/institution/EmployeeServiceBook';
 import { ExaminationModule } from '../components/institution/ExaminationModule';
 import { GovernanceModule } from '../components/institution/GovernanceModule';
+import { StaffSalaryManagementModule } from '../components/institution/StaffSalaryManagementModule';
 import { DashboardLayout, type NavItem } from '../components/layout/DashboardLayout';
 import { DataTable, type ColumnDef } from '../components/ui/DataTable';
 import { Modal } from '../components/ui/Modal';
@@ -99,6 +103,8 @@ export function TeacherDashboard() {
       ],
     },
     { id: 'assignments', label: t('nav.assignments', 'Assignments'), icon: ClipboardList },
+    { id: 'my-salary', label: t('nav.mySalary', 'My Salary'), icon: Banknote },
+    { id: 'my-service-book', label: t('nav.myServiceBook', 'My Service Book'), icon: Briefcase },
     { id: 'notices', label: t('nav.teacherNotices', 'Notice Board'), icon: Bell },
   ];
   const [teacherProfile, setTeacherProfile] = useState<{
@@ -247,6 +253,10 @@ export function TeacherDashboard() {
         <AttendanceModule />
       ) : activeTab === 'assignments' ? (
         <AssignmentsModule />
+      ) : activeTab === 'my-salary' ? (
+        <StaffSalaryManagementModule mode="staff" />
+      ) : activeTab === 'my-service-book' ? (
+        <EmployeeServiceBook mode="self" />
       ) : activeTab === 'notices' ? (
         <GovernanceModule initialTab="notices" noticesOnly />
       ) : activeTab === 'classes' ? (
@@ -378,13 +388,20 @@ export function TeacherDashboard() {
                 <p className="text-xs text-slate-500">Hire Date</p>
                 <p className="tabular-nums text-slate-900 mt-0.5">{teacherProfile?.hire_date || '—'}</p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setActiveTab('exam-marks')}
                   className="px-3 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
                 >
                   Enter Exam Marks
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('my-service-book')}
+                  className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+                >
+                  My Service Book
                 </button>
               </div>
             </div>

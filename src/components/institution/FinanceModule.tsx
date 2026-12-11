@@ -25,6 +25,7 @@ import { Modal } from '../ui/Modal';
 import { StatusText } from '../ui/StatusText';
 import { GeneralLedgerSection } from './GeneralLedgerSection';
 import { IncomeExpenseSection } from './IncomeExpenseSection';
+import { StaffSalaryManagementModule } from './StaffSalaryManagementModule';
 import { useAuth } from '../../context/AuthContext';
 import { useUiConfig } from '../../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../../lib/api';
@@ -55,6 +56,7 @@ export type FinanceTabId =
   | 'transactions'
   | 'income-expense'
   | 'ledger'
+  | 'salary'
   | 'gateways';
 
 interface FinanceModuleProps {
@@ -62,6 +64,7 @@ interface FinanceModuleProps {
   selectedStudentId?: number | null;
   externalTab?: FinanceTabId;
   hideInternalTabs?: boolean;
+  salaryOnly?: boolean;
   onRequestTabChange?: (nextTab: FinanceTabId) => void;
 }
 
@@ -154,11 +157,19 @@ export function FinanceModule({
   selectedStudentId = null,
   externalTab,
   hideInternalTabs = false,
+  salaryOnly = false,
   onRequestTabChange,
 }: FinanceModuleProps) {
   const { user, addToast } = useAuth();
   const { t } = useUiConfig();
   const isOrgAdmin = user?.primaryRole === 'org_owner' || user?.primaryRole === 'org_admin';
+  const isSalaryAdmin =
+    user?.primaryRole === 'org_owner' ||
+    user?.primaryRole === 'org_admin' ||
+    user?.primaryRole === 'academic_admin';
+  const canAccessStudentFinance =
+    !salaryOnly &&
+    ['org_owner', 'org_admin', 'accountant'].includes(user?.primaryRole || '');
 
   const [tab, setTab] = useState<FinanceTabId>(externalTab || 'overview');
 
@@ -397,9 +408,16 @@ export function FinanceModule({
   }, [addToast]);
 
   useEffect(() => {
-    if (mode === 'admin') loadAdminData();
-    else loadPayerData();
-  }, [mode, loadAdminData, loadPayerData]);
+    if (mode === 'admin') {
+      if (canAccessStudentFinance) {
+        loadAdminData();
+      } else {
+        setLoading(false);
+      }
+    } else {
+      loadPayerData();
+    }
+  }, [mode, canAccessStudentFinance, loadAdminData, loadPayerData]);
 
   const openInvoice = async (invoiceNumber: string) => {
     try {
@@ -1666,6 +1684,10 @@ export function FinanceModule({
       title: 'Transaction & Invoice',
       subtitle: 'Review completed or pending payment transactions and print official receipts.',
     },
+    salary: {
+      title: t('finance.tabSalary', 'Staff & Teacher Salary Management'),
+      subtitle: 'Manage staff salary profiles, monthly salary sheets, deductions, payments, and increments.',
+    },
     gateways: {
       title: 'Payment & Bank Setup',
       subtitle: 'Configure optional mobile banking wallets, bank accounts, or manual cash-only mode.',
@@ -1730,6 +1752,7 @@ export function FinanceModule({
               { id: 'transactions', label: t('finance.tabTransactions', 'Transactions & Invoices') },
               { id: 'income-expense', label: t('finance.tabIncomeExpense', 'Income & Expense') },
               { id: 'ledger', label: t('finance.tabLedger', 'General Ledger') },
+              { id: 'salary', label: t('finance.tabSalary', 'Staff & Teacher Salary') },
               { id: 'gateways', label: t('finance.tabGateways', 'Payment & Bank Setup') },
             ] as const
           ).map((item) => (
@@ -2840,6 +2863,13 @@ export function FinanceModule({
       {tab === 'income-expense' && <IncomeExpenseSection onDataChanged={loadAdminData} />}
 
       {tab === 'ledger' && <GeneralLedgerSection />}
+
+      {tab === 'salary' && (
+        <StaffSalaryManagementModule
+          mode={isSalaryAdmin ? 'admin' : 'accountant'}
+          embedded
+        />
+      )}
 
       {/* Modals */}
       <Modal open={purposeModalOpen} onClose={() => setPurposeModalOpen(false)} title="Create Fee Purpose" maxWidth="sm">

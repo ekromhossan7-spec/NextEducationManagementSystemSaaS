@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  Briefcase,
   Calendar,
   Check,
   Copy,
@@ -26,6 +27,7 @@ import { BulkImportModal, CsvExportButton } from '../ui/BulkCsvTools';
 import { DataTable, type ColumnDef } from '../ui/DataTable';
 import { ConfirmDialog, Modal } from '../ui/Modal';
 import { StatusText } from '../ui/StatusText';
+import { EmployeeServiceBook } from './EmployeeServiceBook';
 import { StudentProfileModal, type StudentProfileData } from './StudentProfileModal';
 import { useAuth } from '../../context/AuthContext';
 import { useUiConfig } from '../../context/ThemeUiContext';
@@ -69,8 +71,15 @@ const SUBJECT_TYPE_LABELS: Record<string, string> = {
   religious: 'Religious',
 };
 
-const STAFF_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin', 'org_owner'];
-const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin'];
+const STAFF_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin', 'org_owner', 'others'];
+const STAFF_CREDENTIAL_ROLES: RoleName[] = ['teacher', 'accountant', 'academic_admin', 'org_admin', 'others'];
+
+function formatBDT(amount: number | string | null | undefined): string {
+  return `৳${Number(amount ?? 0).toLocaleString('en-BD', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
 
 interface GeneratedAccountCredentials {
   loginUserId: string;
@@ -224,6 +233,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
   const [editingUser, setEditingUser] = useState<PlatformUserRecord | null>(null);
   const [lockRoleToStudent, setLockRoleToStudent] = useState(false);
   const [viewUserTarget, setViewUserTarget] = useState<PlatformUserRecord | null>(null);
+  const [serviceBookUser, setServiceBookUser] = useState<PlatformUserRecord | null>(null);
   const [loginUserIdPreview, setLoginUserIdPreview] = useState('');
   const [showCreatePassword, setShowCreatePassword] = useState(true);
   const [generatedCredentials, setGeneratedCredentials] = useState<GeneratedAccountCredentials | null>(null);
@@ -261,6 +271,11 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
     qualification: '',
     mobile: '',
     address: '',
+    basicSalary: '',
+    joiningDate: new Date().toISOString().slice(0, 10),
+    employmentStatus: 'active',
+    salaryEffectiveDate: new Date().toISOString().slice(0, 10),
+    salaryChangeReason: '',
   });
 
   // Student 360 Profile modal
@@ -758,6 +773,11 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       qualification: '',
       mobile: '',
       address: '',
+      basicSalary: '',
+      joiningDate: new Date().toISOString().slice(0, 10),
+      employmentStatus: 'active',
+      salaryEffectiveDate: new Date().toISOString().slice(0, 10),
+      salaryChangeReason: '',
     });
     setUserModalOpen(true);
     if (isAutoCred) {
@@ -797,23 +817,42 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       emergencyContact: u.emergency_contact === 'Restricted' ? '' : u.emergency_contact || '',
       previousInstitution: u.previous_institution || '',
       employeeCode: u.employee_code || '',
-      designation: u.designation || 'Assistant Teacher',
+      designation: u.designation || (u.role === 'teacher' ? 'Assistant Teacher' : ''),
       department: u.department || '',
       qualification: u.qualification || '',
       mobile: u.mobile || u.teacher_mobile || '',
       address: u.teacher_address || '',
+      basicSalary: u.basic_salary !== undefined && u.basic_salary !== null ? String(u.basic_salary) : '',
+      joiningDate: u.joining_date || u.hire_date || (u.created_at ? u.created_at.slice(0, 10) : new Date().toISOString().slice(0, 10)),
+      employmentStatus: u.employment_status || u.status || 'active',
+      salaryEffectiveDate: new Date().toISOString().slice(0, 10),
+      salaryChangeReason: '',
     });
     setUserModalOpen(true);
   };
 
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (userForm.role === 'others' && userForm.designation.trim().length < 2) {
+      addToast('error', 'Custom Designation Required', 'Enter a custom designation / position name (e.g. Clerk, Peon, Security Guard).');
+      return;
+    }
     setSaving(true);
     try {
+      const isStaffTarget = STAFF_ROLES.includes(userForm.role);
       const payload = {
         ...userForm,
         classId: userForm.classId ? Number(userForm.classId) : null,
         sectionId: userForm.sectionId ? Number(userForm.sectionId) : null,
+        ...(isStaffTarget
+          ? {
+              basicSalary: userForm.basicSalary !== '' ? Number(userForm.basicSalary) : 0,
+              joiningDate: userForm.joiningDate,
+              employmentStatus: userForm.employmentStatus,
+              salaryEffectiveDate: userForm.salaryEffectiveDate,
+              salaryChangeReason: userForm.salaryChangeReason,
+            }
+          : {}),
       };
       if (editingUser) {
         await apiFetch(`/api/org/users/${editingUser.id}`, {
@@ -1013,7 +1052,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
 
   const canModifyTargetRole = (targetRole: RoleName) => {
     if (isOwnerOrAdmin) return true;
-    return ['student', 'teacher', 'guardian'].includes(targetRole);
+    return ['student', 'teacher', 'guardian', 'others'].includes(targetRole);
   };
 
   // -------------------------------------------------------------------------
@@ -1083,6 +1122,17 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
           >
             <Eye className="w-3.5 h-3.5" />
           </button>
+          {STAFF_ROLES.includes(r.role) && (
+            <button
+              type="button"
+              onClick={() => setServiceBookUser(r)}
+              title="Open Employee Service Book"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap cursor-pointer"
+            >
+              <Briefcase className="w-3.5 h-3.5" />
+              <span>Service Book</span>
+            </button>
+          )}
           {canManageAcademic && canModifyTargetRole(r.role) && (
             <>
               <button
@@ -1155,7 +1205,22 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
       render: (r) => (
         <div>
           <p className="text-sm text-slate-800">{r.designation || (r.role === 'teacher' ? 'Teacher' : r.role_display)}</p>
-          <p className="text-xs text-slate-500">{r.department || r.qualification || '—'}</p>
+          <p className="text-xs text-slate-500">{r.department || r.qualification || (r.joining_date ? `Joined ${r.joining_date}` : '—')}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'basic_salary',
+      header: 'Monthly Salary (BDT)',
+      align: 'right',
+      render: (r) => (
+        <div className="text-right">
+          <p className="font-mono text-xs font-semibold tabular-nums text-slate-900">
+            {r.basic_salary !== undefined && r.basic_salary !== null ? formatBDT(r.basic_salary) : '—'}
+          </p>
+          {r.joining_date && (
+            <p className="text-[11px] font-mono text-slate-500">{r.joining_date}</p>
+          )}
         </div>
       ),
     },
@@ -1171,7 +1236,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
     {
       key: 'status',
       header: 'Status',
-      render: (r) => <StatusText status={r.status} />,
+      render: (r) => <StatusText status={r.employment_status || r.status} />,
     },
     {
       key: 'actions',
@@ -1186,6 +1251,15 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
             className="p-1.5 text-slate-500 hover:text-blue-700 hover:bg-blue-50 rounded cursor-pointer"
           >
             <Eye className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setServiceBookUser(r)}
+            title="Open Employee Service Book"
+            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded whitespace-nowrap cursor-pointer"
+          >
+            <Briefcase className="w-3.5 h-3.5" />
+            <span>Service Book</span>
           </button>
           {canManageAcademic && canModifyTargetRole(r.role) && (
             <>
@@ -2230,6 +2304,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                   <option value="academic_admin">Academic Admin</option>
                   <option value="accountant">Accountant</option>
                   <option value="teacher">Teacher</option>
+                  <option value="others">Others (Support / Staff)</option>
                   <option value="student">Student</option>
                   <option value="guardian">Guardian</option>
                 </select>
@@ -2258,7 +2333,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
             <div>
               <h1 className="text-2xl font-semibold text-slate-900">Add Teacher &amp; Staff</h1>
               <p className="text-sm text-slate-500 mt-1">
-                Onboard faculty teachers, accountants, and administrative staff members with designations and bulk CSV import.
+                Onboard faculty teachers, accountants, administrative staff, and support roles with designations and monthly salary.
               </p>
             </div>
             {canManageAcademic && (
@@ -2272,9 +2347,11 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                     { header: 'role', accessor: (u) => u.role },
                     { header: 'employee_code', accessor: (u) => u.employee_code || '' },
                     { header: 'designation', accessor: (u) => u.designation || '' },
+                    { header: 'joining_date', accessor: (u) => u.joining_date || '' },
+                    { header: 'basic_salary', accessor: (u) => String(u.basic_salary ?? 0) },
                     { header: 'department', accessor: (u) => u.department || '' },
                     { header: 'mobile', accessor: (u) => u.mobile || u.teacher_mobile || '' },
-                    { header: 'status', accessor: (u) => u.status },
+                    { header: 'status', accessor: (u) => u.employment_status || u.status },
                   ] as CsvColumnDef<PlatformUserRecord>[]}
                   rows={filteredStaffAndTeachers}
                 />
@@ -2290,16 +2367,14 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                   <Upload className="w-3.5 h-3.5" />
                   <span>Import Teachers / Staff CSV</span>
                 </button>
-                {isOwnerOrAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => openCreateUserModal('accountant')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
-                  >
-                    <Users className="w-3.5 h-3.5" />
-                    <span>Add Staff</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => openCreateUserModal(isOwnerOrAdmin ? 'accountant' : 'others')}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Add Staff</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => openCreateUserModal('teacher')}
@@ -2319,7 +2394,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
             loading={loading}
             searchValue={userSearch}
             onSearchChange={setUserSearch}
-            searchPlaceholder="Search teacher or staff name, email, employee ID, or department..."
+            searchPlaceholder="Search teacher or staff name, email, employee ID, or designation..."
             filters={
               <>
                 <select
@@ -2333,6 +2408,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                   <option value="academic_admin">Academic Admins</option>
                   <option value="org_admin">Institution Admins</option>
                   <option value="org_owner">Owners</option>
+                  <option value="others">Others (Custom Staff)</option>
                 </select>
                 <select
                   value={userStatusFilter ?? 'all'}
@@ -3653,7 +3729,13 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                               ? prev.password || createReadablePassword(10)
                               : '',
                             designation:
-                              nextRole === 'teacher' && !prev.designation ? 'Assistant Teacher' : prev.designation,
+                              nextRole === 'teacher'
+                                ? prev.designation || 'Assistant Teacher'
+                                : nextRole === 'others'
+                                  ? prev.role === 'others'
+                                    ? prev.designation
+                                    : ''
+                                  : prev.designation,
                           }));
                           if (!editingUser && nextIsAuto) {
                             setShowCreatePassword(true);
@@ -3668,6 +3750,7 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                         <option value="student">Student</option>
                         <option value="teacher">Teacher</option>
                         <option value="guardian">Guardian</option>
+                        <option value="others">Others (Custom Staff Role)</option>
                         {isOwnerOrAdmin && <option value="academic_admin">Academic Admin</option>}
                         {isOwnerOrAdmin && <option value="accountant">Accountant</option>}
                         {isOwnerOrAdmin && <option value="org_admin">Institution Admin</option>}
@@ -3802,6 +3885,27 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
             );
           })()}
 
+          {userForm.role === 'others' && (
+            <div className="pt-3 border-t border-slate-100 space-y-2 bg-amber-50/40 border border-amber-200 rounded-md p-3.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                <label className="block text-xs font-semibold text-slate-800">
+                  Custom Designation / Position Name *
+                </label>
+                <span className="text-[11px] text-amber-800">
+                  Restricted portal access (Personal Overview &amp; Salary History only)
+                </span>
+              </div>
+              <input
+                type="text"
+                required
+                value={userForm.designation}
+                onChange={(e) => setUserForm({ ...userForm, designation: e.target.value })}
+                placeholder="e.g. Clerk, Peon, Office Assistant, Accountant Assistant, Security Guard, Receptionist"
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+              />
+            </div>
+          )}
+
           {userForm.role === 'teacher' && (
             <div className="pt-3 border-t border-slate-100 grid sm:grid-cols-3 gap-3">
               <div>
@@ -3852,6 +3956,125 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                   className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
                 />
               </div>
+            </div>
+          )}
+
+          {STAFF_ROLES.includes(userForm.role) && (
+            <div className="pt-3 border-t border-slate-100 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-800">Employment &amp; Monthly Salary Assignment</p>
+                {editingUser && (
+                  <span className="text-xs font-mono text-blue-700 font-semibold">
+                    Current Monthly Salary: {formatBDT(editingUser.basic_salary ?? 0)}
+                  </span>
+                )}
+              </div>
+              <div className="grid sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Monthly Salary (BDT)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="100"
+                    value={userForm.basicSalary}
+                    onChange={(e) => setUserForm({ ...userForm, basicSalary: e.target.value })}
+                    placeholder="e.g. 15000"
+                    className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Joining Date</label>
+                  <input
+                    type="date"
+                    value={userForm.joiningDate}
+                    onChange={(e) => setUserForm({ ...userForm, joiningDate: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">Employment Status</label>
+                  <select
+                    value={userForm.employmentStatus || 'active'}
+                    onChange={(e) => setUserForm({ ...userForm, employmentStatus: e.target.value })}
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                  >
+                    <option value="active">Active</option>
+                    <option value="inactive">Inactive</option>
+                    <option value="terminated">Terminated</option>
+                    <option value="resigned">Resigned</option>
+                  </select>
+                </div>
+              </div>
+              {userForm.role !== 'teacher' && (
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Employee ID</label>
+                    <input
+                      type="text"
+                      value={userForm.employeeCode}
+                      onChange={(e) => setUserForm({ ...userForm, employeeCode: e.target.value })}
+                      placeholder="Auto if blank"
+                      className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Department</label>
+                    <input
+                      type="text"
+                      value={userForm.department}
+                      onChange={(e) => setUserForm({ ...userForm, department: e.target.value })}
+                      placeholder="e.g. Accounts / Administration"
+                      className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                    />
+                  </div>
+                  {userForm.role !== 'others' && (
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Staff Designation (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={userForm.designation}
+                        onChange={(e) => setUserForm({ ...userForm, designation: e.target.value })}
+                        placeholder="e.g. Senior Accountant"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+              {editingUser &&
+                userForm.basicSalary !== '' &&
+                Number(userForm.basicSalary) !== Number(editingUser.basic_salary ?? 0) && (
+                  <div className="grid sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-md p-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Salary Change Effective Date *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={userForm.salaryEffectiveDate}
+                        onChange={(e) => setUserForm({ ...userForm, salaryEffectiveDate: e.target.value })}
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        Salary Revision Reason
+                      </label>
+                      <input
+                        type="text"
+                        value={userForm.salaryChangeReason}
+                        onChange={(e) => setUserForm({ ...userForm, salaryChangeReason: e.target.value })}
+                        placeholder="e.g. Annual adjustment, promotion, contract revision"
+                        className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
+                      />
+                    </div>
+                  </div>
+                )}
             </div>
           )}
 
@@ -4074,15 +4297,47 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
                   {viewUserTarget.created_at ? viewUserTarget.created_at.slice(0, 10) : '—'}
                 </p>
               </div>
-              {viewUserTarget.role === 'teacher' && (
+              {STAFF_ROLES.includes(viewUserTarget.role) && (
                 <>
                   <div>
-                    <p className="text-slate-500">Designation</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{viewUserTarget.designation || '—'}</p>
+                    <p className="text-slate-500">Designation / Position</p>
+                    <p className="font-medium text-slate-900 mt-0.5">
+                      {viewUserTarget.designation || viewUserTarget.role_display || '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Joining Date</p>
+                    <p className="font-mono text-slate-900 mt-0.5">
+                      {viewUserTarget.joining_date || viewUserTarget.hire_date || '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Current Monthly Salary (BDT)</p>
+                    <p className="font-mono font-semibold text-blue-700 mt-0.5">
+                      {viewUserTarget.basic_salary !== undefined && viewUserTarget.basic_salary !== null
+                        ? formatBDT(viewUserTarget.basic_salary)
+                        : '—'}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Employment Status</p>
+                    <div className="mt-0.5">
+                      <StatusText status={viewUserTarget.employment_status || viewUserTarget.status} />
+                    </div>
                   </div>
                   <div>
                     <p className="text-slate-500">Department</p>
-                    <p className="font-medium text-slate-900 mt-0.5">{viewUserTarget.department || '—'}</p>
+                    <p className="font-medium text-slate-900 mt-0.5">{viewUserTarget.department || 'General'}</p>
+                  </div>
+                  <div>
+                    <p className="text-slate-500">Initial Monthly Salary (BDT)</p>
+                    <p className="font-mono text-slate-900 mt-0.5">
+                      {viewUserTarget.initial_salary !== undefined && viewUserTarget.initial_salary !== null
+                        ? formatBDT(viewUserTarget.initial_salary)
+                        : viewUserTarget.basic_salary !== undefined && viewUserTarget.basic_salary !== null
+                          ? formatBDT(viewUserTarget.basic_salary)
+                          : '—'}
+                    </p>
                   </div>
                 </>
               )}
@@ -4102,6 +4357,20 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
               )}
             </div>
             <div className="flex justify-end gap-2">
+              {STAFF_ROLES.includes(viewUserTarget.role) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = viewUserTarget;
+                    setViewUserTarget(null);
+                    setServiceBookUser(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md"
+                >
+                  <Briefcase className="w-3.5 h-3.5" />
+                  <span>Open Service Book</span>
+                </button>
+              )}
               {viewUserTarget.role === 'student' && (
                 <button
                   type="button"
@@ -4124,6 +4393,27 @@ export function AcademicManagement({ section }: AcademicManagementProps) {
               </button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Employee Service Book & Career History Modal */}
+      <Modal
+        open={Boolean(serviceBookUser)}
+        onClose={() => setServiceBookUser(null)}
+        title={serviceBookUser ? `Service Book — ${serviceBookUser.full_name}` : 'Employee Service Book'}
+        description={
+          serviceBookUser
+            ? `${serviceBookUser.designation || serviceBookUser.role_display}${serviceBookUser.employee_code ? ` · ${serviceBookUser.employee_code}` : ''}`
+            : undefined
+        }
+        maxWidth="2xl"
+      >
+        {serviceBookUser && (
+          <EmployeeServiceBook
+            userId={serviceBookUser.id}
+            mode={canManageAcademic ? 'admin' : 'read-only'}
+            onUpdated={loadData}
+          />
         )}
       </Modal>
 

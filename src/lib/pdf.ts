@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type {
+  EmployeeServiceBookPayload,
   ResultRecord,
   StudentAcademicHistoryResponse,
   TabulationResponse,
@@ -1824,3 +1825,307 @@ export function downloadCredentialsSlipPdf(options: CredentialsSlipPdfOptions): 
 
   triggerPdfDownload(doc, `Portal-Credentials-${options.loginUserId || options.fullName || 'user'}`);
 }
+
+const SERVICE_EVENT_LABELS: Record<string, string> = {
+  appointment: 'Initial Appointment',
+  promotion: 'Promotion',
+  salary_increment: 'Salary Increment',
+  designation_change: 'Designation Change',
+  department_transfer: 'Department Transfer',
+  other: 'Employment Update',
+};
+
+function formatPdfBdt(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—';
+  return `BDT ${Number(value).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+}
+
+export async function downloadEmployeeServiceBookPdf(payload: EmployeeServiceBookPayload): Promise<void> {
+  const { organization, employee, promotions, increments, timeline } = payload;
+  const orgName = organization?.name || 'Institution';
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const marginX = 14;
+  const contentWidth = pageWidth - marginX * 2;
+  let cursorY = 14;
+
+  const [logoPng, empPhotoPng] = await Promise.all([
+    loadImageAsPngDataUrl(organization?.logo_url),
+    loadImageAsPngDataUrl(employee.photo_url),
+  ]);
+
+  const logoSize = 13;
+  if (logoPng) {
+    try {
+      doc.addImage(logoPng, 'PNG', marginX, cursorY, logoSize, logoSize);
+    } catch {
+      drawMonogramBadge(doc, marginX, cursorY, logoSize, orgName);
+    }
+  } else {
+    drawMonogramBadge(doc, marginX, cursorY, logoSize, orgName);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13);
+  doc.setTextColor(15, 23, 42);
+  doc.text(sanitizePdfText(orgName), marginX + logoSize + 4, cursorY + 4.8, {
+    maxWidth: contentWidth * 0.56,
+  });
+
+  const contactLine = [organization?.address, organization?.phone, organization?.email]
+    .filter(Boolean)
+    .join(' | ');
+  if (contactLine) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(sanitizePdfText(contactLine), marginX + logoSize + 4, cursorY + 9.8, {
+      maxWidth: contentWidth * 0.56,
+    });
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text('EMPLOYEE SERVICE BOOK', pageWidth - marginX, cursorY + 4.5, { align: 'right' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(`Generated: ${new Date().toISOString().slice(0, 10)}`, pageWidth - marginX, cursorY + 9.5, {
+    align: 'right',
+  });
+
+  cursorY += logoSize + 4;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.line(marginX, cursorY, pageWidth - marginX, cursorY);
+  cursorY += 5;
+
+  // Employee Profile Header Strip with optional Photo
+  const photoBox = 16;
+  if (empPhotoPng) {
+    try {
+      doc.addImage(empPhotoPng, 'PNG', marginX, cursorY, photoBox, photoBox);
+    } catch {
+      drawMonogramBadge(doc, marginX, cursorY, photoBox, employee.full_name);
+    }
+  } else {
+    drawMonogramBadge(doc, marginX, cursorY, photoBox, employee.full_name);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(sanitizePdfText(employee.full_name), marginX + photoBox + 4, cursorY + 5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Employee ID: ${sanitizePdfText(employee.employee_code)}  |  ${sanitizePdfText(employee.designation)}${employee.department ? ` (${sanitizePdfText(employee.department)})` : ''}`,
+    marginX + photoBox + 4,
+    cursorY + 10.2
+  );
+  doc.text(
+    `Role: ${sanitizePdfText(employee.role_display)}  |  Status: ${sanitizePdfText(employee.employment_status).toUpperCase()}`,
+    marginX + photoBox + 4,
+    cursorY + 14.8
+  );
+
+  cursorY += photoBox + 4;
+
+  // Section 1: Basic Information Table
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX, bottom: 16 },
+    head: [[{ content: '1. Employee Basic & Service Summary', colSpan: 4 }]],
+    body: [
+      ['Employee Name', sanitizePdfText(employee.full_name), 'Employee ID', sanitizePdfText(employee.employee_code)],
+      ['Current Designation', sanitizePdfText(employee.designation), 'Department', sanitizePdfText(employee.department || 'General')],
+      ['Joining Date', sanitizePdfText(employee.joining_date), 'Employment Status', sanitizePdfText(employee.employment_status).toUpperCase()],
+      ['Initial Monthly Salary', formatPdfBdt(employee.initial_salary), 'Current Monthly Salary', formatPdfBdt(employee.current_salary)],
+      ['Email', sanitizePdfText(employee.email), 'Phone / Mobile', sanitizePdfText(employee.mobile)],
+    ],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 8.2,
+      cellPadding: 2.1,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontStyle: 'bold' },
+    columnStyles: {
+      0: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: contentWidth * 0.22 },
+      1: { cellWidth: contentWidth * 0.28 },
+      2: { fontStyle: 'bold', fillColor: [248, 250, 252], cellWidth: contentWidth * 0.22 },
+      3: { cellWidth: contentWidth * 0.28 },
+    },
+  });
+
+  cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 35) + 5;
+
+  // Section 2: Promotion History
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX, bottom: 16 },
+    head: [[{ content: '2. Promotion History', colSpan: 5 }], ['Effective Date', 'Previous -> New Designation', 'Department', 'Reason & Comments', 'Authority / Doc']],
+    body:
+      promotions.length > 0
+        ? promotions.map((p) => [
+            sanitizePdfText(p.effective_date),
+            `${sanitizePdfText(p.previous_designation)} -> ${sanitizePdfText(p.new_designation)}`,
+            p.new_department || p.previous_department
+              ? `${sanitizePdfText(p.previous_department || '—')} -> ${sanitizePdfText(p.new_department || '—')}`
+              : '—',
+            sanitizePdfText([p.reason, p.comments].filter(Boolean).join(' — ')),
+            sanitizePdfText([p.approved_by_name || p.created_by_name, p.supporting_document ? `Doc: ${p.supporting_document}` : ''].filter(Boolean).join(' | ')),
+          ])
+        : [[{ content: 'No promotion records recorded.', colSpan: 5 }]],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.9,
+      cellPadding: 2,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+  });
+
+  cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 25) + 5;
+
+  // Section 3: Approved Salary Increment History
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX, bottom: 16 },
+    head: [[{ content: '3. Approved Salary Increment History', colSpan: 6 }], ['Effective Date', 'Previous Salary', 'Increment', 'New Salary', 'Reason', 'Approved By / Status']],
+    body:
+      increments.length > 0
+        ? increments.map((inc) => {
+            const diff =
+              inc.previous_salary !== null && inc.new_salary !== null
+                ? Number(inc.new_salary) - Number(inc.previous_salary)
+                : null;
+            return [
+              sanitizePdfText(inc.effective_date),
+              formatPdfBdt(inc.previous_salary),
+              diff !== null ? `+${formatPdfBdt(diff)}` : '—',
+              formatPdfBdt(inc.new_salary),
+              sanitizePdfText(inc.reason),
+              sanitizePdfText([inc.approval_status.toUpperCase(), inc.approved_by_name, inc.approved_at ? String(inc.approved_at).slice(0, 10) : ''].filter(Boolean).join(' | ')),
+            ];
+          })
+        : [[{ content: 'No approved salary increments recorded.', colSpan: 6 }]],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.9,
+      cellPadding: 2,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+  });
+
+  cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 25) + 5;
+
+  // Section 4: Chronological Employment History Timeline (Oldest to Latest for official book, or exact sorted order)
+  const chronological = [...timeline].sort((a, b) => {
+    const dCmp = String(a.effective_date).localeCompare(String(b.effective_date));
+    return dCmp !== 0 ? dCmp : Number(a.id) - Number(b.id);
+  });
+
+  autoTable(doc, {
+    startY: cursorY,
+    margin: { left: marginX, right: marginX, bottom: 16 },
+    head: [[{ content: '4. Complete Chronological Service History', colSpan: 5 }], ['Date', 'Event', 'Career / Salary Details', 'Reason & Notes', 'Source / Recorded By']],
+    body:
+      chronological.length > 0
+        ? chronological.map((ev) => {
+            const detailParts: string[] = [];
+            if (ev.previous_designation || ev.new_designation) {
+              detailParts.push(
+                ev.previous_designation && ev.new_designation
+                  ? `${ev.previous_designation} -> ${ev.new_designation}`
+                  : ev.new_designation || ev.previous_designation
+              );
+            }
+            if (ev.previous_department || ev.new_department) {
+              if (ev.previous_department !== ev.new_department) {
+                detailParts.push(`Dept: ${ev.previous_department || '—'} -> ${ev.new_department || '—'}`);
+              } else if (ev.new_department) {
+                detailParts.push(`Dept: ${ev.new_department}`);
+              }
+            }
+            if (ev.previous_salary !== null || ev.new_salary !== null) {
+              detailParts.push(
+                ev.previous_salary !== null && ev.new_salary !== null
+                  ? `${formatPdfBdt(ev.previous_salary)} -> ${formatPdfBdt(ev.new_salary)}`
+                  : formatPdfBdt(ev.new_salary ?? ev.previous_salary)
+              );
+            }
+            return [
+              sanitizePdfText(ev.effective_date),
+              sanitizePdfText(SERVICE_EVENT_LABELS[ev.event_type] || ev.event_type),
+              sanitizePdfText(detailParts.join(' | ') || '—'),
+              sanitizePdfText([ev.reason, ev.comments].filter(Boolean).join(' — ')),
+              sanitizePdfText([ev.record_source === 'manual' ? 'Manual Entry' : 'System', ev.approved_by_name || ev.created_by_name].filter(Boolean).join(' | ')),
+            ];
+          })
+        : [[{ content: 'No service events recorded.', colSpan: 5 }]],
+    theme: 'grid',
+    styles: {
+      font: 'helvetica',
+      fontSize: 7.7,
+      cellPadding: 1.9,
+      textColor: [30, 41, 59],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.2,
+    },
+    headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontStyle: 'bold' },
+  });
+
+  cursorY = ((doc as unknown as { lastAutoTable?: { finalY: number } }).lastAutoTable?.finalY ?? cursorY + 25) + 14;
+  if (cursorY > pageHeight - 28) {
+    doc.addPage();
+    cursorY = 24;
+  }
+
+  // Authorized Signature Block
+  const sigWidth = (contentWidth - 16) / 3;
+  const sigLabels = ['Prepared By', 'Employee Signature', 'Authorized Signatory / Head'];
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.3);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+
+  sigLabels.forEach((label, idx) => {
+    const sx = marginX + idx * (sigWidth + 8);
+    doc.line(sx, cursorY + 8, sx + sigWidth, cursorY + 8);
+    doc.text(label, sx + sigWidth / 2, cursorY + 12.5, { align: 'center' });
+  });
+
+  const totalPages = doc.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    doc.setPage(p);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `${sanitizePdfText(orgName)} — Employee Service Book (${sanitizePdfText(employee.employee_code)})`,
+      marginX,
+      pageHeight - 7.5
+    );
+    doc.text(`Page ${p} of ${totalPages}`, pageWidth - marginX, pageHeight - 7.5, { align: 'right' });
+  }
+
+  triggerPdfDownload(doc, `Service-Book-${employee.employee_code || employee.full_name || 'employee'}`);
+}
+

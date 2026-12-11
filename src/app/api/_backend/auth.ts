@@ -20,7 +20,8 @@ export type RoleName =
   | 'accountant'
   | 'teacher'
   | 'student'
-  | 'guardian';
+  | 'guardian'
+  | 'others';
 
 export const ALL_ROLES: RoleName[] = [
   'super_admin',
@@ -31,6 +32,7 @@ export const ALL_ROLES: RoleName[] = [
   'teacher',
   'student',
   'guardian',
+  'others',
 ];
 
 export const ORG_ADMIN_ROLES: RoleName[] = ['org_owner', 'org_admin'];

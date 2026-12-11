@@ -56,6 +56,8 @@ import { registerIncomeExpenseRoutes } from './routes/incomeExpense';
 import { registerLoginPageRoutes } from './routes/loginPage';
 import { registerUiCustomizationRoutes } from './routes/uiCustomization';
 import { registerStorageRoutes } from './routes/storage';
+import { registerSalaryRoutes } from './routes/salary';
+import { registerServiceBookRoutes } from './routes/serviceBook';
 
 export function registerRoutes(app: Express): void {
   // =========================================================================
@@ -3147,4 +3149,6 @@ export function registerRoutes(app: Express): void {
   registerLoginPageRoutes(app);
   registerUiCustomizationRoutes(app);
   registerStorageRoutes(app);
+  registerSalaryRoutes(app);
+  registerServiceBookRoutes(app);
 }

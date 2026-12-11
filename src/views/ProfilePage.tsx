@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, KeyRound, Mail, User } from 'lucide-react';
+import { EmployeeServiceBook } from '../components/institution/EmployeeServiceBook';
 import { useAuth } from '../context/AuthContext';
 import { useUiConfig } from '../context/ThemeUiContext';
 import { ApiError, apiFetch } from '../lib/api';
@@ -398,6 +399,14 @@ export function ProfilePage() {
           </>
         )}
       </form>
+
+      {['org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'others'].includes(
+        user?.primaryRole || ''
+      ) && (
+        <div className="pt-2">
+          <EmployeeServiceBook mode="self" />
+        </div>
+      )}
     </div>
   );
 }

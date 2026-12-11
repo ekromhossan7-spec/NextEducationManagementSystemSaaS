@@ -247,6 +247,7 @@ export const DEFAULT_FIELD_PERMISSIONS = {
   teacherViewStudentAddress: true,
   accountantViewGuardianPhone: true,
   accountantViewStudentAddress: false,
+  accountantViewServiceBook: false,
 };
 
 export const DEFAULT_PROMOTION_RULES = {
@@ -375,7 +376,7 @@ async function migrateFlexiblePaymentsIfNeeded(): Promise<void> {
   }
 }
 
-const SCHEMA_VERSION = 'v17_2026_12_09_optional_subject_gpa';
+const SCHEMA_VERSION = 'v20_2026_12_11_employee_service_book';
 
 async function loadOrCreatePersistedCipherKey(): Promise<void> {
   if ((getRuntimeEnvVar('SESSION_SECRET') || getRuntimeEnvVar('TURSO_AUTH_TOKEN') || '').trim()) return;
@@ -425,8 +426,26 @@ export async function initializeDatabase(): Promise<void> {
         )
       );
       if (ver?.value === SCHEMA_VERSION) {
-        await loadOrCreatePersistedCipherKey();
-        return;
+        const salaryTablesCheck = await withTursoStartupRetry(() =>
+          queryOne<{ cnt: number }>(
+            `SELECT COUNT(*) as cnt FROM sqlite_master
+             WHERE type = 'table'
+               AND name IN (
+                 'staff_salary_profiles',
+                 'salary_sheets',
+                 'monthly_salary_records',
+                 'salary_deductions',
+                 'salary_increment_proposals',
+                 'salary_history',
+                 'salary_payment_history',
+                 'employee_service_events'
+               )`
+          )
+        );
+        if (Number(salaryTablesCheck?.cnt || 0) === 8) {
+          await loadOrCreatePersistedCipherKey();
+          return;
+        }
       }
     } catch (err) {
       if (remoteTurso && isTransientTursoGatewayError(err)) {
@@ -1186,6 +1205,141 @@ export async function initializeDatabase(): Promise<void> {
         updated_by_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
         updated_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
+
+      CREATE TABLE IF NOT EXISTS staff_salary_profiles (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        designation TEXT NOT NULL DEFAULT 'Assistant Teacher',
+        joining_date TEXT NOT NULL DEFAULT (date('now')),
+        basic_salary REAL NOT NULL DEFAULT 0,
+        employment_status TEXT NOT NULL DEFAULT 'active' CHECK (employment_status IN ('active', 'inactive', 'terminated', 'resigned')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS salary_sheets (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        salary_month INTEGER NOT NULL CHECK (salary_month BETWEEN 1 AND 12),
+        salary_year INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'prepared', 'finalized', 'partially_paid', 'fully_paid')),
+        total_employees INTEGER NOT NULL DEFAULT 0,
+        total_basic_salary REAL NOT NULL DEFAULT 0,
+        total_deduction REAL NOT NULL DEFAULT 0,
+        total_net_payable REAL NOT NULL DEFAULT 0,
+        prepared_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        finalized_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        finalized_at TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, salary_month, salary_year)
+      );
+
+      CREATE TABLE IF NOT EXISTS monthly_salary_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        salary_sheet_id INTEGER NOT NULL REFERENCES salary_sheets(id) ON DELETE CASCADE,
+        staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        salary_month INTEGER NOT NULL CHECK (salary_month BETWEEN 1 AND 12),
+        salary_year INTEGER NOT NULL,
+        basic_salary REAL NOT NULL DEFAULT 0,
+        total_deduction REAL NOT NULL DEFAULT 0,
+        net_payable REAL NOT NULL DEFAULT 0,
+        payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'partial', 'paid')),
+        payment_date TEXT DEFAULT NULL,
+        payment_method TEXT DEFAULT 'cash',
+        processed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (organization_id, staff_user_id, salary_month, salary_year)
+      );
+
+      CREATE TABLE IF NOT EXISTS salary_deductions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        salary_record_id INTEGER REFERENCES monthly_salary_records(id) ON DELETE CASCADE,
+        salary_month INTEGER NOT NULL CHECK (salary_month BETWEEN 1 AND 12),
+        salary_year INTEGER NOT NULL,
+        deduction_amount REAL NOT NULL DEFAULT 0,
+        deduction_reason TEXT NOT NULL,
+        applied_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        applied_by_role TEXT NOT NULL DEFAULT 'admin',
+        applied_at TEXT NOT NULL DEFAULT (datetime('now')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS salary_increment_proposals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        current_salary REAL NOT NULL DEFAULT 0,
+        increment_amount REAL NOT NULL DEFAULT 0,
+        proposed_salary REAL NOT NULL DEFAULT 0,
+        reason TEXT NOT NULL,
+        effective_date TEXT NOT NULL,
+        supporting_document TEXT DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'pending_approval' CHECK (status IN ('draft', 'pending_approval', 'approved', 'rejected')),
+        prepared_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        approved_at TEXT DEFAULT NULL,
+        rejection_reason TEXT DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS salary_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        previous_salary REAL NOT NULL DEFAULT 0,
+        new_salary REAL NOT NULL DEFAULT 0,
+        change_type TEXT NOT NULL DEFAULT 'adjustment' CHECK (change_type IN ('initial', 'increment', 'adjustment', 'revision')),
+        effective_date TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        reference_increment_id INTEGER REFERENCES salary_increment_proposals(id) ON DELETE SET NULL,
+        changed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS salary_payment_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        salary_record_id INTEGER NOT NULL REFERENCES monthly_salary_records(id) ON DELETE CASCADE,
+        staff_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        paid_amount REAL NOT NULL DEFAULT 0,
+        payment_date TEXT NOT NULL DEFAULT (date('now')),
+        payment_method TEXT NOT NULL DEFAULT 'cash',
+        processed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        status TEXT NOT NULL DEFAULT 'paid' CHECK (status IN ('paid', 'reversed')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
+      CREATE TABLE IF NOT EXISTS employee_service_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        organization_id INTEGER NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+        employee_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL CHECK (event_type IN ('appointment', 'promotion', 'salary_increment', 'designation_change', 'department_transfer', 'other')),
+        previous_designation TEXT NOT NULL DEFAULT '',
+        new_designation TEXT NOT NULL DEFAULT '',
+        previous_department TEXT NOT NULL DEFAULT '',
+        new_department TEXT NOT NULL DEFAULT '',
+        previous_salary REAL DEFAULT NULL,
+        new_salary REAL DEFAULT NULL,
+        effective_date TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '',
+        comments TEXT NOT NULL DEFAULT '',
+        supporting_document TEXT NOT NULL DEFAULT '',
+        record_source TEXT NOT NULL DEFAULT 'system' CHECK (record_source IN ('system', 'manual')),
+        approval_status TEXT NOT NULL DEFAULT 'approved' CHECK (approval_status IN ('approved', 'recorded')),
+        salary_increment_id INTEGER REFERENCES salary_increment_proposals(id) ON DELETE SET NULL,
+        salary_history_id INTEGER REFERENCES salary_history(id) ON DELETE SET NULL,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        approved_at TEXT DEFAULT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
     `);
 
     // Safe additive column migrations for pre-existing Phase 1 / legacy tables in Turso
@@ -1193,6 +1347,12 @@ export async function initializeDatabase(): Promise<void> {
     await migrateFlexiblePaymentsIfNeeded();
 
     await Promise.all([
+      ensureColumns('staff_salary_profiles', [
+        ['employee_code', "TEXT NOT NULL DEFAULT ''"],
+        ['department', "TEXT NOT NULL DEFAULT ''"],
+        ['photo_url', "TEXT NOT NULL DEFAULT ''"],
+        ['initial_salary', 'REAL DEFAULT NULL'],
+      ]),
       ensureColumns('institution_settings', [
         ['organization_id', 'INTEGER DEFAULT NULL REFERENCES organizations(id) ON DELETE CASCADE'],
         ['payment_mode', "TEXT NOT NULL DEFAULT 'flexible'"],
@@ -1575,6 +1735,15 @@ export async function initializeDatabase(): Promise<void> {
       CREATE INDEX IF NOT EXISTS idx_financial_entries_org_date ON financial_entries(organization_id, entry_type, entry_date);
       CREATE INDEX IF NOT EXISTS idx_ledger_org_date ON ledger_entries(organization_id, entry_date);
       CREATE INDEX IF NOT EXISTS idx_platform_ann_targets_org ON platform_announcement_targets(organization_id);
+      CREATE INDEX IF NOT EXISTS idx_staff_salary_profiles_org ON staff_salary_profiles(organization_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_salary_sheets_org_period ON salary_sheets(organization_id, salary_year, salary_month);
+      CREATE INDEX IF NOT EXISTS idx_monthly_salary_records_sheet ON monthly_salary_records(salary_sheet_id, staff_user_id);
+      CREATE INDEX IF NOT EXISTS idx_salary_deductions_org_period ON salary_deductions(organization_id, salary_year, salary_month);
+      CREATE INDEX IF NOT EXISTS idx_salary_increments_org ON salary_increment_proposals(organization_id, staff_user_id);
+      CREATE INDEX IF NOT EXISTS idx_salary_history_org_staff ON salary_history(organization_id, staff_user_id);
+      CREATE INDEX IF NOT EXISTS idx_salary_payment_history_org ON salary_payment_history(organization_id, staff_user_id);
+      CREATE INDEX IF NOT EXISTS idx_service_events_org_emp ON employee_service_events(organization_id, employee_user_id, effective_date DESC);
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_service_events_increment_unique ON employee_service_events(salary_increment_id) WHERE salary_increment_id IS NOT NULL;
     `);
 
     await db.executeMultiple(`
@@ -1604,6 +1773,7 @@ export async function initializeDatabase(): Promise<void> {
     await seedReferenceData();
     await backfillLegacyPaymentsAndHeads();
     await backfillNumericIdsAndStudentRoles();
+    await backfillEmployeeServiceBook();
     await loadOrCreatePersistedCipherKey();
 
     await execSql(
@@ -1654,6 +1824,10 @@ async function seedReferenceData(): Promise<void> {
       {
         sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
         args: ['guardian', 'Guardian', 'Monitors linked children academic progress, results, and fee payments.'],
+      },
+      {
+        sql: 'INSERT OR IGNORE INTO roles (name, display_name, description) VALUES (?, ?, ?)',
+        args: ['others', 'Others', 'Non-academic staff role with limited personal dashboard and salary access.'],
       },
     ],
     'write'
@@ -1870,7 +2044,7 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
      GROUP BY u.id`
   );
 
-  const rolePriorityOrder = ['super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian', 'student'];
+  const rolePriorityOrder = ['super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'others', 'guardian', 'student'];
   for (const uRow of usersNeedingSnapshot) {
     const rawNames = String(uRow.roles_csv || '')
       .split(',')
@@ -1918,12 +2092,12 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
      JOIN users u ON u.id = sp.user_id
      JOIN roles r ON r.name = 'student'
      WHERE COALESCE(u.is_deleted, 0) = 0
-       AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+       AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'others', 'guardian')
        AND NOT EXISTS (
          SELECT 1 FROM user_roles ur2
          JOIN roles r2 ON r2.id = ur2.role_id
          WHERE ur2.user_id = sp.user_id
-           AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'guardian')
+           AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'teacher', 'others', 'guardian')
        )`
   );
   await execSql(
@@ -1933,12 +2107,12 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
      JOIN users u ON u.id = tp.user_id
      JOIN roles r ON r.name = 'teacher'
      WHERE COALESCE(u.is_deleted, 0) = 0
-       AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'student', 'guardian')
+       AND LOWER(TRIM(COALESCE(u.persistent_role, ''))) NOT IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'student', 'others', 'guardian')
        AND NOT EXISTS (
          SELECT 1 FROM user_roles ur2
          JOIN roles r2 ON r2.id = ur2.role_id
          WHERE ur2.user_id = tp.user_id
-           AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'student', 'guardian')
+           AND r2.name IN ('super_admin', 'org_owner', 'org_admin', 'academic_admin', 'accountant', 'student', 'others', 'guardian')
        )`
   );
   await execSql(
@@ -2189,3 +2363,127 @@ async function backfillNumericIdsAndStudentRoles(): Promise<void> {
     await execSql('UPDATE users SET login_user_id = ? WHERE id = ?', [candidate, st.id]);
   }
 }
+
+async function backfillEmployeeServiceBook(): Promise<void> {
+  // 1. Backfill employee_code and department on staff_salary_profiles from teacher_profiles where empty
+  await execSql(
+    `UPDATE staff_salary_profiles
+     SET employee_code = COALESCE(
+           NULLIF(TRIM(employee_code), ''),
+           (SELECT NULLIF(TRIM(tp.employee_code), '') FROM teacher_profiles tp WHERE tp.user_id = staff_salary_profiles.user_id LIMIT 1),
+           'EMP-' || printf('%03d', user_id)
+         ),
+         department = COALESCE(
+           NULLIF(TRIM(department), ''),
+           (SELECT COALESCE(tp.department, '') FROM teacher_profiles tp WHERE tp.user_id = staff_salary_profiles.user_id LIMIT 1),
+           ''
+         )
+     WHERE TRIM(COALESCE(employee_code, '')) = '' OR TRIM(COALESCE(department, '')) = ''`
+  );
+
+  // 2. Backfill initial_salary where NULL using earliest salary_history entry or current basic_salary
+  const profilesNeedingInit = await queryAll<{
+    id: number;
+    organization_id: number;
+    user_id: number;
+    designation: string;
+    department: string;
+    joining_date: string;
+    basic_salary: number;
+  }>(
+    `SELECT id, organization_id, user_id, designation, department, joining_date, basic_salary
+     FROM staff_salary_profiles
+     WHERE initial_salary IS NULL`
+  );
+
+  for (const prof of profilesNeedingInit) {
+    const earliest = await queryOne<{ previous_salary: number; new_salary: number }>(
+      `SELECT previous_salary, new_salary
+       FROM salary_history
+       WHERE staff_user_id = ? AND organization_id = ?
+       ORDER BY id ASC
+       LIMIT 1`,
+      [prof.user_id, prof.organization_id]
+    );
+    const computedInitial = earliest
+      ? (Number(earliest.previous_salary || 0) > 0 ? Number(earliest.previous_salary) : Number(earliest.new_salary || 0))
+      : Number(prof.basic_salary || 0);
+
+    await execSql(
+      `UPDATE staff_salary_profiles SET initial_salary = ? WHERE id = ? AND initial_salary IS NULL`,
+      [computedInitial, prof.id]
+    );
+  }
+
+  // 3. Backfill initial 'appointment' Service Book event for existing staff profiles missing one
+  await execSql(
+    `INSERT INTO employee_service_events (
+       organization_id, employee_user_id, event_type,
+       previous_designation, new_designation,
+       previous_department, new_department,
+       previous_salary, new_salary,
+       effective_date, reason, comments, record_source, approval_status, created_at
+     )
+     SELECT
+       ssp.organization_id,
+       ssp.user_id,
+       'appointment',
+       '',
+       COALESCE(NULLIF(TRIM(ssp.designation), ''), 'Staff'),
+       '',
+       COALESCE(ssp.department, ''),
+       NULL,
+       COALESCE(ssp.initial_salary, ssp.basic_salary, 0),
+       COALESCE(NULLIF(TRIM(ssp.joining_date), ''), date('now')),
+       'Initial appointment',
+       'Automatically recorded from employee joining profile',
+       'system',
+       'approved',
+       COALESCE(ssp.created_at, datetime('now'))
+     FROM staff_salary_profiles ssp
+     JOIN users u ON u.id = ssp.user_id AND COALESCE(u.is_deleted, 0) = 0
+     WHERE NOT EXISTS (
+       SELECT 1 FROM employee_service_events ese
+       WHERE ese.organization_id = ssp.organization_id
+         AND ese.employee_user_id = ssp.user_id
+         AND ese.event_type = 'appointment'
+     )`
+  );
+
+  // 4. Backfill already-approved salary increments into employee_service_events
+  await execSql(
+    `INSERT OR IGNORE INTO employee_service_events (
+       organization_id, employee_user_id, event_type,
+       previous_salary, new_salary,
+       effective_date, reason, comments, supporting_document,
+       record_source, approval_status,
+       salary_increment_id, salary_history_id,
+       created_by, approved_by, approved_at, created_at
+     )
+     SELECT
+       sip.organization_id,
+       sip.staff_user_id,
+       'salary_increment',
+       sip.current_salary,
+       sip.proposed_salary,
+       sip.effective_date,
+       COALESCE(NULLIF(TRIM(sip.reason), ''), 'Approved salary increment'),
+       '',
+       COALESCE(sip.supporting_document, ''),
+       'system',
+       'approved',
+       sip.id,
+       (SELECT sh.id FROM salary_history sh WHERE sh.reference_increment_id = sip.id ORDER BY sh.id DESC LIMIT 1),
+       sip.prepared_by,
+       sip.approved_by,
+       sip.approved_at,
+       COALESCE(sip.approved_at, sip.created_at, datetime('now'))
+     FROM salary_increment_proposals sip
+     WHERE sip.status = 'approved'
+       AND NOT EXISTS (
+         SELECT 1 FROM employee_service_events ese
+         WHERE ese.salary_increment_id = sip.id
+       )`
+  );
+}
+

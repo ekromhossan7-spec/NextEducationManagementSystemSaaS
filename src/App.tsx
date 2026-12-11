@@ -5,6 +5,7 @@ import { ToastContainer } from './components/ui/ToastContainer';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeUiProvider } from './context/ThemeUiContext';
 import { AuthPage } from './views/AuthPage';
+import { OthersDashboard } from './views/OthersDashboard';
 
 const GuardianDashboard = lazy(() =>
   import('./views/GuardianDashboard').then((m) => ({ default: m.GuardianDashboard }))
@@ -114,6 +115,8 @@ function AppRouter() {
         return <GuardianDashboard />;
       case 'student':
         return <StudentDashboard />;
+      case 'others':
+        return <OthersDashboard />;
       default:
         return (
           <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">

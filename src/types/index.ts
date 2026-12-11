@@ -6,7 +6,8 @@ export type RoleName =
   | 'accountant'
   | 'teacher'
   | 'student'
-  | 'guardian';
+  | 'guardian'
+  | 'others';
 
 export interface AuthSubscriptionSummary {
   planName: string;
@@ -152,6 +153,11 @@ export interface PlatformUserRecord {
   teacher_mobile?: string;
   teacher_address?: string;
   hire_date?: string;
+  salary_profile_id?: number;
+  basic_salary?: number;
+  initial_salary?: number;
+  joining_date?: string;
+  employment_status?: string;
   student_code?: string;
   admission_number?: string;
   roll_number?: string;
@@ -1022,6 +1028,7 @@ export interface FieldPermissions {
   teacherViewStudentAddress: boolean;
   accountantViewGuardianPhone: boolean;
   accountantViewStudentAddress: boolean;
+  accountantViewServiceBook?: boolean;
 }
 
 export interface RoleRecord {
@@ -1277,6 +1284,85 @@ export interface LoginPageConfig {
   // Colors
   colors: LoginPageColorSettings;
 }
+
+export type ServiceEventType =
+  | 'appointment'
+  | 'promotion'
+  | 'salary_increment'
+  | 'designation_change'
+  | 'department_transfer'
+  | 'other';
+
+export type ServiceBookRecordSource = 'system' | 'manual';
+
+export interface ServiceBookEventRecord {
+  id: number;
+  organization_id: number;
+  employee_user_id: number;
+  event_type: ServiceEventType;
+  previous_designation: string;
+  new_designation: string;
+  previous_department: string;
+  new_department: string;
+  previous_salary: number | null;
+  new_salary: number | null;
+  effective_date: string;
+  reason: string;
+  comments: string;
+  supporting_document: string;
+  record_source: ServiceBookRecordSource;
+  approval_status: 'approved' | 'recorded';
+  salary_increment_id: number | null;
+  salary_history_id: number | null;
+  created_by: number | null;
+  created_by_name?: string | null;
+  approved_by: number | null;
+  approved_by_name?: string | null;
+  approved_at: string | null;
+  created_at: string;
+}
+
+export interface ServiceBookEmployeeSummary {
+  user_id: number;
+  full_name: string;
+  email: string;
+  mobile: string;
+  login_user_id: string;
+  role: RoleName | string;
+  role_display: string;
+  employee_code: string;
+  photo_url: string;
+  designation: string;
+  department: string;
+  joining_date: string;
+  initial_salary: number;
+  current_salary: number;
+  employment_status: string;
+}
+
+export interface EmployeeServiceBookPayload {
+  organization: {
+    id: number;
+    name: string;
+    code?: string;
+    address?: string;
+    phone?: string;
+    email?: string;
+    logo_url?: string;
+    currency?: string;
+  } | null;
+  employee: ServiceBookEmployeeSummary;
+  promotions: ServiceBookEventRecord[];
+  increments: ServiceBookEventRecord[];
+  timeline: ServiceBookEventRecord[];
+  permissions: {
+    canManage: boolean;
+    isReadOnly: boolean;
+    isSelf: boolean;
+    accountantAuthorized: boolean;
+  };
+}
+
 
 
 

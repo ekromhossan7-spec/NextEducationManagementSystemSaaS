@@ -126,6 +126,7 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
     teacherViewStudentAddress: false,
     accountantViewGuardianPhone: true,
     accountantViewStudentAddress: false,
+    accountantViewServiceBook: false,
   });
   const [gradingScale, setGradingScale] = useState<GradingRule[]>([]);
 
@@ -888,6 +889,16 @@ export function GovernanceModule({ initialTab = 'notices', noticesOnly = false }
                   }
                 />
                 <span>Accountants can view Student Present Address</span>
+              </label>
+              <label className="flex items-center gap-2 p-3 border border-slate-200 rounded-md sm:col-span-2 bg-slate-50/70">
+                <input
+                  type="checkbox"
+                  checked={Boolean(fieldPermissions.accountantViewServiceBook)}
+                  onChange={(e) =>
+                    setFieldPermissions({ ...fieldPermissions, accountantViewServiceBook: e.target.checked })
+                  }
+                />
+                <span>Accountants can view Employee Service Book &amp; Career History (Read-Only)</span>
               </label>
             </div>
           </div>

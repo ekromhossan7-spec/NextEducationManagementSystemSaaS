@@ -76,6 +76,21 @@ const ACCOUNTANT_FINANCE_TAB_MAP: Record<string, FinanceTabId> = {
   'finance-transactions': 'transactions',
   'finance-purposes': 'purposes',
   'finance-income-expense': 'income-expense',
+  'finance-salary': 'salary',
+  'finance-gateways': 'gateways',
+};
+
+const ADMIN_FINANCE_TAB_MAP: Record<string, FinanceTabId> = {
+  finance: 'overview',
+  'finance-overview': 'overview',
+  'finance-ledger': 'ledger',
+  'finance-due-collection': 'due-collection',
+  'finance-dues': 'dues',
+  'finance-cash': 'cash',
+  'finance-transactions': 'transactions',
+  'finance-purposes': 'purposes',
+  'finance-income-expense': 'income-expense',
+  'finance-salary': 'salary',
   'finance-gateways': 'gateways',
 };
 
@@ -88,6 +103,7 @@ const FINANCE_TO_SIDEBAR_TAB: Partial<Record<FinanceTabId, string>> = {
   transactions: 'finance-transactions',
   purposes: 'finance-purposes',
   'income-expense': 'finance-income-expense',
+  salary: 'finance-salary',
   gateways: 'finance-gateways',
 };
 
@@ -124,6 +140,7 @@ export function OrgAdminDashboard() {
             { id: 'finance-dues', label: 'Student Fees Due' },
             { id: 'finance-cash', label: 'Counter Cash Collection' },
             { id: 'finance-transactions', label: 'Transaction & Invoice' },
+            { id: 'finance-salary', label: 'Staff & Teacher Salary' },
           ],
         },
         { id: 'finance-purposes', label: t('nav.feePurposes', 'Fee Purpose & Structures'), icon: Tags, section: 'Accounting' },
@@ -177,7 +194,36 @@ export function OrgAdminDashboard() {
     }
 
     if (isAdmin) {
-      items.push({ id: 'finance', label: t('nav.finance', 'Accounts & Fees'), icon: Banknote, section: 'Administration' });
+      items.push(
+        { id: 'finance-ledger', label: t('nav.ledger', 'Ledger'), icon: FileSpreadsheet, section: 'Accounting' },
+        {
+          id: 'finance-group',
+          label: t('nav.finance', 'Accounts & Fees'),
+          icon: Banknote,
+          section: 'Accounting',
+          children: [
+            { id: 'finance-due-collection', label: 'Student Due Collection' },
+            { id: 'finance-dues', label: 'Student Fees Due' },
+            { id: 'finance-cash', label: 'Counter Cash Collection' },
+            { id: 'finance-transactions', label: 'Transaction & Invoice' },
+            { id: 'finance-salary', label: 'Staff & Teacher Salary' },
+            { id: 'finance-overview', label: 'Collection Overview' },
+          ],
+        },
+        { id: 'finance-purposes', label: t('nav.feePurposes', 'Fee Purpose & Structures'), icon: Tags, section: 'Accounting' },
+        { id: 'finance-income-expense', label: t('nav.incomeExpense', 'Income & Expense'), icon: Wallet, section: 'Accounting' },
+        { id: 'finance-gateways', label: t('nav.paymentSetup', 'Payment & Bank Setup'), icon: Landmark, section: 'Administration' }
+      );
+    } else if (isAcademicAdmin) {
+      items.push({
+        id: 'finance-group',
+        label: t('nav.finance', 'Accounts & Fees'),
+        icon: Banknote,
+        section: 'Accounting',
+        children: [
+          { id: 'finance-salary', label: t('finance.tabSalary', 'Staff & Teacher Salary') },
+        ],
+      });
     }
 
     items.push({
@@ -269,6 +315,7 @@ export function OrgAdminDashboard() {
   }, [activeTab, navItems]);
 
   const accountantFinanceTab = isAccountant ? ACCOUNTANT_FINANCE_TAB_MAP[activeTab] : undefined;
+  const adminFinanceTab = isAdmin ? ADMIN_FINANCE_TAB_MAP[activeTab] : undefined;
 
   return (
     <DashboardLayout
@@ -292,6 +339,21 @@ export function OrgAdminDashboard() {
             }
           }}
         />
+      ) : isAdmin && adminFinanceTab ? (
+        <FinanceModule
+          mode="admin"
+          externalTab={adminFinanceTab}
+          hideInternalTabs
+          onRequestTabChange={(nextTab) => {
+            const targetSidebarTab =
+              nextTab === 'overview' ? 'finance-overview' : FINANCE_TO_SIDEBAR_TAB[nextTab];
+            if (targetSidebarTab) {
+              setActiveTab(targetSidebarTab);
+            }
+          }}
+        />
+      ) : isAcademicAdmin && activeTab === 'finance-salary' ? (
+        <FinanceModule mode="admin" externalTab="salary" hideInternalTabs salaryOnly />
       ) : !isAccountant && activeTab === 'student-management' ? (
         <StudentManagementModule />
       ) : !isAccountant && activeTab === 'student-academic-history' ? (
@@ -304,8 +366,6 @@ export function OrgAdminDashboard() {
         <AttendanceModule />
       ) : !isAccountant && activeTab === 'assignments' ? (
         <AssignmentsModule />
-      ) : isAdmin && activeTab === 'finance' ? (
-        <FinanceModule mode="admin" />
       ) : activeTab === 'governance' ? (
         <GovernanceModule initialTab="notices" noticesOnly={isAccountant} />
       ) : activeTab === 'ui-customization' && canAcademicAdminCustomize ? (
@@ -557,7 +617,7 @@ export function OrgAdminDashboard() {
                 {isAdmin && (
                   <button
                     type="button"
-                    onClick={() => setActiveTab('finance')}
+                    onClick={() => setActiveTab('finance-due-collection')}
                     className="w-full px-3 py-2 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors text-left cursor-pointer"
                   >
                     Monthly Dues &amp; Cash/Online Collection →

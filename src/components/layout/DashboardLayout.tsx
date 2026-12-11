@@ -49,6 +49,7 @@ const ROLE_LABELS: Record<string, string> = {
   teacher: 'Teacher',
   student: 'Student',
   guardian: 'Guardian',
+  others: 'Others',
 };
 
 const SUB_STATUS_STYLES: Record<string, { label: string; classes: string }> = {

@@ -16,6 +16,7 @@ export interface FieldPermissions {
   teacherViewStudentAddress: boolean;
   accountantViewGuardianPhone: boolean;
   accountantViewStudentAddress: boolean;
+  accountantViewServiceBook: boolean;
 }
 
 export const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -185,6 +186,7 @@ const ROLE_PRIORITY_ORDER: RoleName[] = [
   'academic_admin',
   'accountant',
   'teacher',
+  'others',
   'guardian',
   'student',
 ];
