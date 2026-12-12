@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { GraduationCap, KeyRound } from 'lucide-react';
+import defaultAcademicCampusImg from '../../assets/images/login_academic_campus_1797075415615.jpg';
 import { renderLoginFeatureIcon } from '../../lib/loginPageDefaults';
 import type { LoginPageConfig, LoginTextAlignment } from '../../types/index';
 
@@ -12,7 +13,6 @@ interface LoginPageRendererProps {
   config: LoginPageConfig;
   isPreview?: boolean;
   forceViewport?: PreviewViewport;
-  // Auth state & handlers (used on live AuthPage; preview uses local interactive demo state if omitted)
   needsSuperAdminSetup?: boolean;
   mode?: AuthMode;
   onSwitchMode?: (next: AuthMode) => void;
@@ -23,7 +23,6 @@ interface LoginPageRendererProps {
   rememberSession?: boolean;
   onRememberSessionChange?: (val: boolean) => void;
   onSubmitLogin?: (e: React.FormEvent) => void;
-  // Super Admin first-run setup props
   setupFullName?: string;
   onSetupFullNameChange?: (val: string) => void;
   setupEmail?: string;
@@ -37,6 +36,11 @@ interface LoginPageRendererProps {
   errorMsg?: string;
 }
 
+const DEFAULT_ACADEMIC_IMG_SRC =
+  typeof defaultAcademicCampusImg === 'string'
+    ? defaultAcademicCampusImg
+    : defaultAcademicCampusImg.src;
+
 function getJustifyClass(align: LoginTextAlignment): string {
   if (align === 'center') return 'justify-center';
   if (align === 'right') return 'justify-end';
@@ -47,6 +51,97 @@ function getTextAlignClass(align: LoginTextAlignment): string {
   if (align === 'center') return 'text-center';
   if (align === 'right') return 'text-right';
   return 'text-left';
+}
+
+function parseHexColor(hex: string): { r: number; g: number; b: number } | null {
+  if (!hex || typeof hex !== 'string') return null;
+  const cleaned = hex.trim().replace('#', '');
+  if (/^[0-9a-f]{3}$/i.test(cleaned)) {
+    return {
+      r: parseInt(cleaned[0] + cleaned[0], 16),
+      g: parseInt(cleaned[1] + cleaned[1], 16),
+      b: parseInt(cleaned[2] + cleaned[2], 16),
+    };
+  }
+  if (/^[0-9a-f]{6}$/i.test(cleaned)) {
+    return {
+      r: parseInt(cleaned.slice(0, 2), 16),
+      g: parseInt(cleaned.slice(2, 4), 16),
+      b: parseInt(cleaned.slice(4, 6), 16),
+    };
+  }
+  return null;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const rgb = parseHexColor(hex);
+  if (!rgb) return `rgba(0, 58, 140, ${alpha})`;
+  return `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${alpha})`;
+}
+
+function shiftHexColor(hex: string, delta: number): string {
+  const rgb = parseHexColor(hex);
+  if (!rgb) return hex;
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const r = clamp(rgb.r + delta);
+  const g = clamp(rgb.g + delta);
+  const b = clamp(rgb.b + delta);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+}
+
+function getPanelPalette(panelBgColor: string) {
+  const normalized = (panelBgColor || '').trim().toLowerCase();
+  const isDefaultTheme =
+    !normalized ||
+    normalized === '#0f172a' ||
+    normalized === '#003a8c' ||
+    normalized === '#00357a' ||
+    normalized === '#004296';
+
+  if (isDefaultTheme) {
+    return {
+      dark: '#00265e',
+      mid: '#004296',
+      bright: '#0b5cc0',
+      waveDeep: '#003b88',
+      waveMid: '#0061b8',
+    };
+  }
+
+  return {
+    dark: shiftHexColor(panelBgColor, -28),
+    mid: panelBgColor,
+    bright: shiftHexColor(panelBgColor, 32),
+    waveDeep: shiftHexColor(panelBgColor, -18),
+    waveMid: shiftHexColor(panelBgColor, 20),
+  };
+}
+
+function getRightPanelBackground(pageBgColor: string): {
+  cssBackground: string;
+  curveTopColor: string;
+  curveBottomColor: string;
+} {
+  const normalized = (pageBgColor || '').trim().toLowerCase();
+  const isDefaultLight =
+    !normalized ||
+    normalized === '#f8fafc' ||
+    normalized === '#ebf4fe' ||
+    normalized === '#eef6ff';
+
+  if (isDefaultLight) {
+    return {
+      cssBackground: 'linear-gradient(145deg, #eef6ff 0%, #e4f1fe 52%, #d3e9fd 100%)',
+      curveTopColor: '#edf5ff',
+      curveBottomColor: '#e2f0fe',
+    };
+  }
+
+  return {
+    cssBackground: `linear-gradient(145deg, ${pageBgColor} 0%, ${shiftHexColor(pageBgColor, -8)} 100%)`,
+    curveTopColor: pageBgColor,
+    curveBottomColor: shiftHexColor(pageBgColor, -5),
+  };
 }
 
 export function LoginPageRenderer({
@@ -106,6 +201,9 @@ export function LoginPageRenderer({
   };
 
   const c = config.colors;
+  const palette = getPanelPalette(c.panelBgColor);
+  const rightBackdrop = getRightPanelBackground(c.pageBgColor);
+
   const isStacked = forceViewport === 'mobile' || forceViewport === 'tablet';
   const isMobile = forceViewport === 'mobile';
 
@@ -115,7 +213,6 @@ export function LoginPageRenderer({
 
   const hasCustomImage = Boolean(config.showCustomImage && config.customImageUrl && !customImgLoadError);
   const hasLogoGraphic = Boolean(config.showLogo && config.logoUrl && !logoLoadError);
-  // If showLogo is true but no custom logo uploaded, keep the clean default icon badge only when platform name is shown or logo explicitly enabled without image
   const showDefaultLogoBadge = Boolean(config.showLogo && (!config.logoUrl || logoLoadError));
   const hasBrandHeader = Boolean(
     showDefaultLogoBadge || hasLogoGraphic || (config.showPlatformName && config.platformName.trim())
@@ -128,51 +225,103 @@ export function LoginPageRenderer({
   const imageAboveForm = hasCustomImage && config.imagePlacement === 'above_form';
   const imageAsBackground = hasCustomImage && config.imagePlacement === 'background';
 
+  const heroImageSrc = hasCustomImage && config.imagePlacement === 'left_panel'
+    ? config.customImageUrl
+    : DEFAULT_ACADEMIC_IMG_SRC;
+
   const hasSplitBrandingPanel = Boolean(
     hasBrandHeader || hasHeading || hasDescription || visibleFeatures.length > 0 || imageInLeftPanel
   );
 
-  const renderBrandHeader = () => {
+  const renderBrandHeader = (onDarkPanel = true) => {
     if (!hasBrandHeader) return null;
 
-    const logoBoxStyle: React.CSSProperties =
+    const badgeHeight = Math.min(Math.max(config.logoSizePx || 44, 34), 60);
+    const hasLogoVisual = hasLogoGraphic || showDefaultLogoBadge;
+    const hasNameText = Boolean(config.showPlatformName && config.platformName.trim());
+
+    const logoImgStyle: React.CSSProperties =
       config.logoAspect === 'landscape'
-        ? { height: `${config.logoSizePx}px`, width: `${Math.round(config.logoSizePx * 2.2)}px` }
+        ? { height: `${Math.round(badgeHeight * 0.72)}px`, width: 'auto', maxWidth: `${Math.round(badgeHeight * 2)}px` }
         : config.logoAspect === 'auto'
-          ? { height: `${config.logoSizePx}px`, width: 'auto', maxWidth: '220px' }
-          : { height: `${config.logoSizePx}px`, width: `${config.logoSizePx}px` };
+          ? { height: `${Math.round(badgeHeight * 0.74)}px`, width: 'auto', maxWidth: '180px' }
+          : { height: `${Math.round(badgeHeight * 0.72)}px`, width: `${Math.round(badgeHeight * 0.72)}px` };
+
+    if (!onDarkPanel) {
+      return (
+        <div className={`flex items-center gap-3 flex-wrap ${getJustifyClass(config.logoAlignment)}`}>
+          {hasLogoVisual && (
+            <div className="bg-white rounded-xl p-1.5 shadow-sm border border-slate-200/80 flex items-center justify-center shrink-0">
+              {hasLogoGraphic ? (
+                <img
+                  src={config.logoUrl}
+                  alt={config.platformName || 'Institute Manager'}
+                  onError={() => setLogoLoadError(true)}
+                  referrerPolicy="no-referrer"
+                  style={logoImgStyle}
+                  className="object-contain rounded shrink-0"
+                />
+              ) : (
+                <div
+                  style={{ width: `${Math.round(badgeHeight * 0.76)}px`, height: `${Math.round(badgeHeight * 0.76)}px` }}
+                  className="flex items-center justify-center rounded-lg"
+                >
+                  <GraduationCap className="w-6 h-6" style={{ color: palette.mid }} />
+                </div>
+              )}
+            </div>
+          )}
+
+          {hasLogoVisual && hasNameText && (
+            <span className="h-7 w-px bg-slate-300 shrink-0" aria-hidden="true" />
+          )}
+
+          {hasNameText && (
+            <span
+              className="text-xl font-bold tracking-tight"
+              style={{ color: c.formHeadingColor }}
+            >
+              {config.platformName}
+            </span>
+          )}
+        </div>
+      );
+    }
 
     return (
-      <div className={`flex items-center gap-2.5 flex-wrap ${getJustifyClass(config.logoAlignment)}`}>
-        {hasLogoGraphic ? (
-          <img
-            src={config.logoUrl}
-            alt={config.platformName || 'Platform Logo'}
-            onError={() => setLogoLoadError(true)}
-            referrerPolicy="no-referrer"
-            style={logoBoxStyle}
-            className="object-contain rounded shrink-0"
-          />
-        ) : showDefaultLogoBadge ? (
+      <div className={`flex items-center gap-4 flex-wrap ${getJustifyClass(config.logoAlignment)}`}>
+        {hasLogoVisual && (
           <div
-            style={{
-              backgroundColor: c.buttonBgColor,
-              width: `${Math.min(Math.max(config.logoSizePx, 28), 52)}px`,
-              height: `${Math.min(Math.max(config.logoSizePx, 28), 52)}px`,
-            }}
-            className="rounded-md flex items-center justify-center shrink-0"
+            className="bg-white rounded-xl shadow-[0_6px_18px_rgba(0,22,60,0.22)] flex items-center justify-center shrink-0 px-2 py-1.5"
+            style={{ minWidth: `${badgeHeight + 4}px`, minHeight: `${badgeHeight + 4}px` }}
           >
-            <GraduationCap
-              className="w-5 h-5"
-              style={{ color: c.buttonTextColor }}
-            />
+            {hasLogoGraphic ? (
+              <img
+                src={config.logoUrl}
+                alt={config.platformName || 'Institute Manager'}
+                onError={() => setLogoLoadError(true)}
+                referrerPolicy="no-referrer"
+                style={logoImgStyle}
+                className="object-contain rounded-sm shrink-0"
+              />
+            ) : (
+              <div
+                style={{ width: `${Math.round(badgeHeight * 0.76)}px`, height: `${Math.round(badgeHeight * 0.76)}px` }}
+                className="flex items-center justify-center"
+              >
+                <GraduationCap className="w-6 h-6" style={{ color: palette.mid }} />
+              </div>
+            )}
           </div>
-        ) : null}
+        )}
 
-        {config.showPlatformName && config.platformName.trim() && (
+        {hasLogoVisual && hasNameText && (
+          <span className="h-9 w-px bg-white/45 shrink-0" aria-hidden="true" />
+        )}
+
+        {hasNameText && (
           <span
-            className="text-lg font-bold tracking-tight"
-            style={{ color: config.layout === 'centered' ? c.formHeadingColor : c.headingColor }}
+            className="text-xl sm:text-[22px] font-bold tracking-tight text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.18)]"
           >
             {config.platformName}
           </span>
@@ -181,14 +330,44 @@ export function LoginPageRenderer({
     );
   };
 
-  const renderCustomImageBlock = (extraClass = '') => {
+  const renderDescriptionText = (centered = false) => {
+    if (!hasDescription) return null;
+    const raw = config.descriptionText.trim();
+    const parts = raw.includes('•') ? raw.split('•').map((p) => p.trim()).filter(Boolean) : null;
+
+    return (
+      <p
+        className={`leading-relaxed ${
+          centered ? 'text-sm opacity-80' : 'text-[15px] sm:text-base font-medium tracking-wide'
+        } ${getTextAlignClass(config.descriptionAlignment)}`}
+        style={{ color: centered ? c.labelColor : c.descriptionColor }}
+      >
+        {parts && parts.length > 1 && parts.length <= 5 ? (
+          parts.map((part, idx) => (
+            <React.Fragment key={idx}>
+              <span>{part}</span>
+              {idx < parts.length - 1 && (
+                <span className="mx-2.5 text-[#7ee236]" aria-hidden="true">
+                  •
+                </span>
+              )}
+            </React.Fragment>
+          ))
+        ) : (
+          config.descriptionText
+        )}
+      </p>
+    );
+  };
+
+  const renderCustomImageBlock = (extraClass = '', applyAutoGradient = false) => {
     if (!hasCustomImage) return null;
 
     const alignFlex = getJustifyClass(config.imageAlignment);
     return (
       <div
-        className={`flex ${alignFlex} overflow-hidden rounded-lg ${extraClass}`}
-        style={{ backgroundColor: config.imageContainerBg || 'transparent' }}
+        className={`relative flex ${alignFlex} overflow-hidden rounded-xl ${extraClass}`}
+        style={{ backgroundColor: applyAutoGradient ? palette.dark : config.imageContainerBg || 'transparent' }}
       >
         <img
           src={config.customImageUrl}
@@ -198,10 +377,19 @@ export function LoginPageRenderer({
           style={{
             width: config.imageWidth || '100%',
             height: config.imageHeight || '220px',
-            objectFit: config.imageFit || 'contain',
+            objectFit: applyAutoGradient && config.imageFit === 'contain' ? 'cover' : config.imageFit || 'cover',
           }}
-          className="max-w-full block rounded-lg"
+          className="max-w-full block rounded-xl"
         />
+        {applyAutoGradient && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background: `linear-gradient(135deg, ${hexToRgba(palette.dark, 0.72)} 0%, ${hexToRgba(palette.mid, 0.35)} 48%, ${hexToRgba(palette.bright, 0.12)} 100%)`,
+            }}
+          />
+        )}
       </div>
     );
   };
@@ -210,36 +398,40 @@ export function LoginPageRenderer({
     if (visibleFeatures.length === 0) return null;
     return (
       <div
-        className={compact ? 'grid sm:grid-cols-2 gap-4 mt-6' : 'mt-10 pt-7 space-y-5 max-w-md'}
-        style={compact ? undefined : { borderTop: `1px solid ${c.dividerColor}` }}
+        className={compact ? 'grid sm:grid-cols-2 gap-4 mt-6' : 'mt-8 space-y-5 max-w-md'}
       >
         {visibleFeatures.map((feat) => (
           <div
             key={feat.id}
-            className={`flex items-start gap-3 ${
-              compact ? 'p-3.5 rounded-lg border' : ''
+            className={`flex items-start gap-3.5 ${
+              compact ? 'p-3.5 rounded-xl border' : ''
             }`}
             style={
               compact
                 ? {
-                    backgroundColor: c.panelBgColor,
-                    borderColor: c.dividerColor,
+                    backgroundColor: palette.mid,
+                    borderColor: hexToRgba('#ffffff', 0.16),
                   }
                 : undefined
             }
           >
-            <div className="mt-0.5 shrink-0">
-              {renderLoginFeatureIcon(feat.icon, feat.iconColor || c.featureIconColor, 'w-4 h-4')}
+            <div
+              className="mt-0.5 w-10 h-10 rounded-full border border-white/40 bg-white/10 flex items-center justify-center shrink-0 backdrop-blur-[2px]"
+            >
+              {renderLoginFeatureIcon(feat.icon, feat.iconColor || '#ffffff', 'w-[18px] h-[18px]')}
             </div>
             <div className="min-w-0">
               {feat.title.trim() && (
-                <p className="text-sm font-medium leading-snug" style={{ color: c.featureTitleColor }}>
+                <p
+                  className="text-[14.5px] font-semibold leading-snug drop-shadow-[0_1px_2px_rgba(0,0,0,0.16)]"
+                  style={{ color: c.featureTitleColor }}
+                >
                   {feat.title}
                 </p>
               )}
               {feat.description.trim() && (
                 <p
-                  className="text-xs mt-0.5 leading-relaxed"
+                  className="text-xs mt-1 leading-relaxed"
                   style={{ color: c.featureDescriptionColor }}
                 >
                   {feat.description}
@@ -252,17 +444,173 @@ export function LoginPageRenderer({
     );
   };
 
+  const renderBlendedHeroBackdrop = (stackedView: boolean) => {
+    const useCustomFit =
+      imageInLeftPanel && config.imageFit && config.imageFit !== 'contain'
+        ? config.imageFit
+        : 'cover';
+
+    const imagePosition = imageInLeftPanel
+      ? config.imageAlignment === 'left'
+        ? 'left center'
+        : config.imageAlignment === 'right'
+          ? 'right center'
+          : 'center 58%'
+      : 'center 62%';
+
+    return (
+      <>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(circle at 20% 20%, ${hexToRgba(palette.bright, 0.32)} 0%, transparent 55%)`,
+          }}
+        />
+
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 right-0 overflow-hidden ${
+            stackedView ? 'w-full' : 'w-full sm:w-[76%] lg:w-[73%]'
+          }`}
+        >
+          <img
+            src={heroImageSrc}
+            alt=""
+            onError={() => {
+              if (imageInLeftPanel) setCustomImgLoadError(true);
+            }}
+            referrerPolicy="no-referrer"
+            className="w-full h-full block select-none"
+            style={{
+              objectFit: useCustomFit,
+              objectPosition: imagePosition,
+            }}
+          />
+
+          <div
+            className="absolute inset-0"
+            style={{
+              background: stackedView
+                ? `linear-gradient(110deg, ${palette.dark} 0%, ${hexToRgba(palette.dark, 0.9)} 38%, ${hexToRgba(palette.mid, 0.72)} 68%, ${hexToRgba(palette.mid, 0.45)} 100%)`
+                : `linear-gradient(90deg, ${palette.dark} 0%, ${hexToRgba(palette.dark, 0.96)} 18%, ${hexToRgba(palette.mid, 0.85)} 34%, ${hexToRgba(palette.mid, 0.44)} 52%, ${hexToRgba(palette.mid, 0.1)} 72%, transparent 90%)`,
+            }}
+          />
+
+          <div
+            className="absolute inset-0"
+            style={{
+              background: `linear-gradient(180deg, ${hexToRgba(palette.dark, 0.44)} 0%, transparent 22%, transparent 72%, ${hexToRgba(palette.dark, 0.76)} 100%)`,
+            }}
+          />
+        </div>
+      </>
+    );
+  };
+
+  const renderBottomWaveAccent = () => (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden leading-none"
+    >
+      <svg
+        viewBox="0 0 900 130"
+        preserveAspectRatio="none"
+        className="w-full h-[88px] sm:h-[104px] block"
+      >
+        <path
+          d="M0,40 C130,68 250,96 420,90 C570,85 720,62 900,88 L900,130 L0,130 Z"
+          fill="#7ee236"
+          fillOpacity="0.92"
+        />
+        <path
+          d="M0,62 C170,84 310,60 480,78 C640,95 770,118 900,104 L900,130 L0,130 Z"
+          fill={palette.waveMid}
+        />
+        <path
+          d="M0,78 C160,92 310,56 490,82 C650,105 785,122 900,126 L900,130 L0,130 Z"
+          fill={palette.waveDeep}
+        />
+      </svg>
+
+      <div className="absolute left-6 sm:left-10 bottom-3.5 sm:bottom-4 z-20">
+        <p className="text-[13px] sm:text-[15px] italic font-medium text-white/95 tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]">
+          Building a Smarter Education Future
+        </p>
+        <svg
+          viewBox="0 0 210 8"
+          className="w-36 sm:w-44 h-1.5 mt-0.5 block"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M2 6 C55 1.5, 130 1.5, 208 4.5"
+            stroke="#7ee236"
+            strokeWidth="2.5"
+            strokeLinecap="round"
+          />
+        </svg>
+      </div>
+    </div>
+  );
+
+  const renderCurvedPanelDivider = () => {
+    const gradId = 'login-curve-divider-fill';
+    return (
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 110 1000"
+        preserveAspectRatio="none"
+        className="pointer-events-none absolute top-0 bottom-0 -right-px z-20 h-full w-16 xl:w-24 block"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={rightBackdrop.curveTopColor} />
+            <stop offset="100%" stopColor={rightBackdrop.curveBottomColor} />
+          </linearGradient>
+        </defs>
+        <path
+          d="M110,0 L76,0 C22,190 22,420 56,640 C78,790 52,910 20,1000 L110,1000 Z"
+          fill={`url(#${gradId})`}
+        />
+      </svg>
+    );
+  };
+
+  const renderRightBackdropArcs = () => (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 600 900"
+      preserveAspectRatio="xMidYMid slice"
+      className="pointer-events-none absolute inset-0 w-full h-full opacity-70"
+    >
+      <path
+        d="M-40,260 C160,60 400,-20 650,-10 L650,90 C420,90 190,180 -40,420 Z"
+        fill="#ffffff"
+        fillOpacity="0.45"
+      />
+      <path
+        d="M220,940 C380,680 510,560 660,510 L660,940 Z"
+        fill="#bae0fd"
+        fillOpacity="0.32"
+      />
+      <circle cx="520" cy="80" r="190" fill="#ffffff" fillOpacity="0.22" />
+    </svg>
+  );
+
   const renderLoginCard = () => (
     <div
-      className={`w-full max-w-md rounded-lg ${isMobile ? 'p-5' : 'p-6 sm:p-8'}`}
+      className={`relative z-10 w-full max-w-md rounded-2xl shadow-[0_22px_58px_-18px_rgba(0,56,136,0.18)] ${
+        isMobile ? 'p-5' : 'p-6 sm:p-8'
+      }`}
       style={{
         backgroundColor: c.cardBgColor,
-        border: `1px solid ${c.borderColor}`,
+        border: `1px solid ${c.borderColor === '#e2e8f0' ? 'rgba(255,255,255,0.9)' : c.borderColor}`,
       }}
     >
       {imageAboveForm && (
         <div className="mb-5">
-          {renderCustomImageBlock()}
+          {renderCustomImageBlock('', true)}
         </div>
       )}
 
@@ -524,12 +872,12 @@ export function LoginPageRenderer({
     </div>
   );
 
-  // Page background style (also handles optional background image placement cleanly)
   const pageContainerStyle: React.CSSProperties = {
-    backgroundColor: c.pageBgColor,
+    background: imageAsBackground
+      ? `linear-gradient(135deg, ${hexToRgba(palette.dark, 0.72)} 0%, ${hexToRgba(palette.mid, 0.56)} 55%, ${hexToRgba(palette.dark, 0.68)} 100%), url("${config.customImageUrl}")`
+      : rightBackdrop.cssBackground,
     ...(imageAsBackground
       ? {
-          backgroundImage: `url("${config.customImageUrl}")`,
           backgroundSize: config.imageFit === 'contain' ? 'contain' : 'cover',
           backgroundPosition:
             config.imageAlignment === 'left'
@@ -542,42 +890,33 @@ export function LoginPageRenderer({
       : {}),
   };
 
-  // LAYOUT 2: CENTERED LOGIN CARD
   if (config.layout === 'centered') {
     return (
       <div
         style={pageContainerStyle}
-        className={`${isPreview ? 'min-h-[620px]' : 'min-h-screen'} flex flex-col items-center justify-center p-5 sm:p-10`}
+        className={`relative overflow-hidden ${isPreview ? 'min-h-[620px]' : 'min-h-screen'} flex flex-col items-center justify-center p-5 sm:p-10`}
       >
-        <div className="w-full max-w-2xl flex flex-col items-center">
+        {!imageAsBackground && renderRightBackdropArcs()}
+        <div className="relative z-10 w-full max-w-2xl flex flex-col items-center">
           {(hasBrandHeader || hasHeading || hasDescription) && (
             <div className="w-full max-w-lg mb-6 space-y-3">
-              {renderBrandHeader()}
+              {renderBrandHeader(imageAsBackground)}
               {hasHeading && (
                 <h1
-                  className={`text-2xl sm:text-3xl font-semibold tracking-tight leading-tight [text-wrap:balance] ${getTextAlignClass(
+                  className={`text-2xl sm:text-3xl font-bold tracking-tight leading-tight [text-wrap:balance] ${getTextAlignClass(
                     config.headingAlignment
                   )}`}
-                  style={{ color: c.formHeadingColor }}
+                  style={{ color: imageAsBackground ? c.headingColor : c.formHeadingColor }}
                 >
                   {config.mainHeading}
                 </h1>
               )}
-              {hasDescription && (
-                <p
-                  className={`text-sm leading-relaxed opacity-80 ${getTextAlignClass(
-                    config.descriptionAlignment
-                  )}`}
-                  style={{ color: c.labelColor }}
-                >
-                  {config.descriptionText}
-                </p>
-              )}
+              {hasDescription && renderDescriptionText(!imageAsBackground)}
             </div>
           )}
 
           {(imageInLeftPanel || imageInRightPanel) && (
-            <div className="w-full max-w-md mb-6">{renderCustomImageBlock()}</div>
+            <div className="w-full max-w-md mb-6">{renderCustomImageBlock('', true)}</div>
           )}
 
           {renderLoginCard()}
@@ -590,17 +929,19 @@ export function LoginPageRenderer({
     );
   }
 
-  // LAYOUT 3: IMAGE-BASED LAYOUT
   if (config.layout === 'image') {
-    const showVisualColumn = Boolean(hasCustomImage || hasBrandHeader || hasHeading || hasDescription || visibleFeatures.length > 0);
+    const showVisualColumn = Boolean(
+      hasCustomImage || hasBrandHeader || hasHeading || hasDescription || visibleFeatures.length > 0
+    );
     const imageFirst = config.imageLayoutSide !== 'right';
 
     if (!showVisualColumn) {
       return (
         <div
           style={pageContainerStyle}
-          className={`${isPreview ? 'min-h-[620px]' : 'min-h-screen'} flex items-center justify-center p-5 sm:p-10`}
+          className={`relative overflow-hidden ${isPreview ? 'min-h-[620px]' : 'min-h-screen'} flex items-center justify-center p-5 sm:p-10`}
         >
+          {!imageAsBackground && renderRightBackdropArcs()}
           {renderLoginCard()}
         </div>
       );
@@ -608,21 +949,22 @@ export function LoginPageRenderer({
 
     const visualPanel = (
       <div
-        style={{ backgroundColor: hasCustomImage ? config.imageContainerBg || c.panelBgColor : c.panelBgColor }}
-        className={`${isStacked ? 'p-6' : 'lg:col-span-6 p-8 sm:p-12'} flex flex-col justify-between`}
+        style={{
+          background: `linear-gradient(135deg, ${palette.dark} 0%, ${palette.mid} 55%, ${palette.bright} 100%)`,
+        }}
+        className={`relative overflow-hidden ${
+          isStacked ? 'p-6 pb-24' : 'lg:col-span-7 p-8 sm:p-12 pb-28'
+        } flex flex-col justify-between`}
       >
-        <div className="space-y-6">
-          {renderBrandHeader()}
-
-          {hasCustomImage && !imageAboveForm && !imageAsBackground && (
-            <div className="my-4">{renderCustomImageBlock()}</div>
-          )}
+        {renderBlendedHeroBackdrop(isStacked)}
+        <div className="relative z-20 space-y-6">
+          {renderBrandHeader(true)}
 
           {(hasHeading || hasDescription) && (
-            <div className="max-w-md space-y-3">
+            <div className="max-w-lg space-y-3 pt-2">
               {hasHeading && (
                 <h1
-                  className={`text-2xl sm:text-3xl font-semibold tracking-tight leading-tight [text-wrap:balance] ${getTextAlignClass(
+                  className={`text-3xl sm:text-[38px] font-bold tracking-tight leading-[1.15] [text-wrap:balance] drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)] ${getTextAlignClass(
                     config.headingAlignment
                   )}`}
                   style={{ color: c.headingColor }}
@@ -630,30 +972,26 @@ export function LoginPageRenderer({
                   {config.mainHeading}
                 </h1>
               )}
-              {hasDescription && (
-                <p
-                  className={`text-sm leading-relaxed ${getTextAlignClass(
-                    config.descriptionAlignment
-                  )}`}
-                  style={{ color: c.descriptionColor }}
-                >
-                  {config.descriptionText}
-                </p>
-              )}
+              {renderDescriptionText(false)}
             </div>
           )}
+
+          <div className="max-w-md">{renderFeaturesList(false)}</div>
         </div>
 
-        {renderFeaturesList(false)}
+        {renderBottomWaveAccent()}
+        {!isStacked && imageFirst && renderCurvedPanelDivider()}
       </div>
     );
 
     const formColumn = (
       <div
-        className={`${
-          isStacked ? 'p-5 sm:p-8' : 'lg:col-span-6 p-6 sm:p-10'
+        style={imageAsBackground ? undefined : { background: rightBackdrop.cssBackground }}
+        className={`relative overflow-hidden ${
+          isStacked ? 'p-5 sm:p-8' : 'lg:col-span-5 p-6 sm:p-10'
         } flex flex-col items-center justify-center gap-6`}
       >
+        {!imageAsBackground && renderRightBackdropArcs()}
         {renderLoginCard()}
       </div>
     );
@@ -680,15 +1018,15 @@ export function LoginPageRenderer({
     );
   }
 
-  // LAYOUT 1: SPLIT SCREEN (DEFAULT)
   if (!hasSplitBrandingPanel) {
     return (
       <div
         style={pageContainerStyle}
-        className={`${isPreview ? 'min-h-[620px]' : 'min-h-screen'} flex flex-col items-center justify-center p-5 sm:p-10 gap-6`}
+        className={`relative overflow-hidden ${isPreview ? 'min-h-[620px]' : 'min-h-screen'} flex flex-col items-center justify-center p-5 sm:p-10 gap-6`}
       >
+        {!imageAsBackground && renderRightBackdropArcs()}
         {renderLoginCard()}
-        {imageInRightPanel && <div className="w-full max-w-md">{renderCustomImageBlock()}</div>}
+        {imageInRightPanel && <div className="w-full max-w-md">{renderCustomImageBlock('', true)}</div>}
       </div>
     );
   }
@@ -700,21 +1038,24 @@ export function LoginPageRenderer({
         isStacked ? 'grid-cols-1' : 'lg:grid-cols-12'
       }`}
     >
-      {/* Left Institutional Branding Panel */}
       <div
-        style={{ backgroundColor: c.panelBgColor }}
-        className={`${
-          isStacked ? 'p-6 sm:p-8' : 'lg:col-span-5 p-8 sm:p-12'
+        style={{
+          background: `linear-gradient(135deg, ${palette.dark} 0%, ${palette.mid} 55%, ${palette.bright} 100%)`,
+        }}
+        className={`relative overflow-hidden ${
+          isStacked ? 'p-6 sm:p-8 pb-24' : 'lg:col-span-7 px-8 sm:px-12 lg:px-14 pt-8 sm:pt-11 pb-28'
         } flex flex-col justify-between`}
       >
-        <div>
-          {renderBrandHeader()}
+        {renderBlendedHeroBackdrop(isStacked)}
+
+        <div className="relative z-20 max-w-xl">
+          {renderBrandHeader(true)}
 
           {(hasHeading || hasDescription) && (
-            <div className={`${hasBrandHeader ? 'mt-10' : ''} max-w-md`}>
+            <div className={`${hasBrandHeader ? 'mt-9 sm:mt-11' : ''} max-w-[490px] space-y-3`}>
               {hasHeading && (
                 <h1
-                  className={`text-2xl sm:text-3xl font-semibold tracking-tight leading-tight [text-wrap:balance] ${getTextAlignClass(
+                  className={`text-3xl sm:text-[38px] xl:text-[42px] font-bold tracking-tight leading-[1.14] [text-wrap:balance] drop-shadow-[0_1px_4px_rgba(0,0,0,0.2)] ${getTextAlignClass(
                     config.headingAlignment
                   )}`}
                   style={{ color: c.headingColor }}
@@ -722,35 +1063,28 @@ export function LoginPageRenderer({
                   {config.mainHeading}
                 </h1>
               )}
-              {hasDescription && (
-                <p
-                  className={`mt-4 text-sm leading-relaxed ${getTextAlignClass(
-                    config.descriptionAlignment
-                  )}`}
-                  style={{ color: c.descriptionColor }}
-                >
-                  {config.descriptionText}
-                </p>
-              )}
+              {renderDescriptionText(false)}
             </div>
           )}
 
-          {imageInLeftPanel && (
-            <div className="mt-8 max-w-md">{renderCustomImageBlock()}</div>
-          )}
+          {renderFeaturesList(false)}
         </div>
 
-        {renderFeaturesList(false)}
+        {renderBottomWaveAccent()}
+        {!isStacked && renderCurvedPanelDivider()}
       </div>
 
-      {/* Right Login Panel */}
       <div
-        className={`${
-          isStacked ? 'p-5 sm:p-8' : 'lg:col-span-7 p-6 sm:p-10'
+        style={imageAsBackground ? undefined : { background: rightBackdrop.cssBackground }}
+        className={`relative overflow-hidden ${
+          isStacked ? 'p-5 sm:p-8' : 'lg:col-span-5 px-6 sm:px-10 py-10'
         } flex flex-col items-center justify-center gap-6`}
       >
+        {!imageAsBackground && renderRightBackdropArcs()}
         {renderLoginCard()}
-        {imageInRightPanel && <div className="w-full max-w-md">{renderCustomImageBlock()}</div>}
+        {imageInRightPanel && (
+          <div className="relative z-10 w-full max-w-md">{renderCustomImageBlock('', true)}</div>
+        )}
       </div>
     </div>
   );
