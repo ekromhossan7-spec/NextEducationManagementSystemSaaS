@@ -934,6 +934,26 @@ export function LoginPageCustomizationPanel() {
                     className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
                   />
                 </div>
+
+                {/* Bottom Branding Panel Footer Text */}
+                <div className="p-3.5 border border-slate-200 rounded-md space-y-2">
+                  <div>
+                    <label className="text-xs font-semibold text-slate-800 block">
+                      Login Panel Footer Text
+                    </label>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Displayed along the bottom wave of the login branding panel. Leave empty to hide.
+                    </p>
+                  </div>
+                  <input
+                    type="text"
+                    maxLength={160}
+                    value={draftConfig.panelFooterText ?? ''}
+                    onChange={(e) => updateDraft({ panelFooterText: e.target.value })}
+                    placeholder="Building a Smarter Education Future"
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md"
+                  />
+                </div>
               </div>
 
               {/* Dynamic Feature Highlights */}

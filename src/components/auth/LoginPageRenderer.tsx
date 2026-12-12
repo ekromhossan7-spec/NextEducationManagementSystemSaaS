@@ -89,31 +89,25 @@ function shiftHexColor(hex: string, delta: number): string {
   return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
 }
 
+function mixHexColor(hex: string, targetHex: string, weight: number): string {
+  const a = parseHexColor(hex);
+  const b = parseHexColor(targetHex);
+  if (!a || !b) return hex;
+  const w = Math.max(0, Math.min(1, weight));
+  const r = Math.round(a.r * (1 - w) + b.r * w);
+  const g = Math.round(a.g * (1 - w) + b.g * w);
+  const bl = Math.round(a.b * (1 - w) + b.b * w);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
+}
+
 function getPanelPalette(panelBgColor: string) {
-  const normalized = (panelBgColor || '').trim().toLowerCase();
-  const isDefaultTheme =
-    !normalized ||
-    normalized === '#0f172a' ||
-    normalized === '#003a8c' ||
-    normalized === '#00357a' ||
-    normalized === '#004296';
-
-  if (isDefaultTheme) {
-    return {
-      dark: '#00265e',
-      mid: '#004296',
-      bright: '#0b5cc0',
-      waveDeep: '#003b88',
-      waveMid: '#0061b8',
-    };
-  }
-
+  const base = parseHexColor(panelBgColor) ? panelBgColor.trim() : '#003a8c';
   return {
-    dark: shiftHexColor(panelBgColor, -28),
-    mid: panelBgColor,
-    bright: shiftHexColor(panelBgColor, 32),
-    waveDeep: shiftHexColor(panelBgColor, -18),
-    waveMid: shiftHexColor(panelBgColor, 20),
+    dark: mixHexColor(base, '#000000', 0.28),
+    mid: base,
+    bright: mixHexColor(base, '#ffffff', 0.14),
+    waveDeep: mixHexColor(base, '#000000', 0.18),
+    waveMid: mixHexColor(base, '#ffffff', 0.1),
   };
 }
 
@@ -367,7 +361,11 @@ export function LoginPageRenderer({
     return (
       <div
         className={`relative flex ${alignFlex} overflow-hidden rounded-xl ${extraClass}`}
-        style={{ backgroundColor: applyAutoGradient ? palette.dark : config.imageContainerBg || 'transparent' }}
+        style={{
+          background: applyAutoGradient
+            ? `linear-gradient(135deg, ${palette.dark} 0%, ${palette.mid} 100%)`
+            : config.imageContainerBg || 'transparent',
+        }}
       >
         <img
           src={config.customImageUrl}
@@ -378,6 +376,14 @@ export function LoginPageRenderer({
             width: config.imageWidth || '100%',
             height: config.imageHeight || '220px',
             objectFit: applyAutoGradient && config.imageFit === 'contain' ? 'cover' : config.imageFit || 'cover',
+            ...(applyAutoGradient
+              ? {
+                  maskImage:
+                    'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.28) 18%, rgba(0,0,0,0.85) 45%, #000000 72%)',
+                  WebkitMaskImage:
+                    'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.28) 18%, rgba(0,0,0,0.85) 45%, #000000 72%)',
+                }
+              : {}),
           }}
           className="max-w-full block rounded-xl"
         />
@@ -386,7 +392,7 @@ export function LoginPageRenderer({
             aria-hidden="true"
             className="pointer-events-none absolute inset-0"
             style={{
-              background: `linear-gradient(135deg, ${hexToRgba(palette.dark, 0.72)} 0%, ${hexToRgba(palette.mid, 0.35)} 48%, ${hexToRgba(palette.bright, 0.12)} 100%)`,
+              background: `linear-gradient(90deg, ${hexToRgba(palette.dark, 0.7)} 0%, ${hexToRgba(palette.mid, 0.28)} 42%, transparent 82%)`,
             }}
           />
         )}
@@ -458,101 +464,120 @@ export function LoginPageRenderer({
           : 'center 58%'
       : 'center 62%';
 
+    const horizontalFadeMask = stackedView
+      ? 'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.06) 20%, rgba(0,0,0,0.28) 50%, rgba(0,0,0,0.58) 82%, rgba(0,0,0,0.75) 100%)'
+      : 'linear-gradient(to right, transparent 0%, rgba(0,0,0,0.03) 14%, rgba(0,0,0,0.14) 26%, rgba(0,0,0,0.4) 42%, rgba(0,0,0,0.74) 58%, rgba(0,0,0,0.94) 74%, #000000 88%)';
+
+    const verticalFadeMask =
+      'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.6) 8%, #000000 20%, #000000 82%, rgba(0,0,0,0.3) 100%)';
+
     return (
       <>
         <div
           aria-hidden="true"
+          className={`pointer-events-none absolute inset-y-0 right-0 overflow-hidden ${
+            stackedView ? 'w-full' : 'w-[84%] lg:w-[80%]'
+          }`}
+          style={{
+            maskImage: verticalFadeMask,
+            WebkitMaskImage: verticalFadeMask,
+          }}
+        >
+          <div
+            className="w-full h-full"
+            style={{
+              maskImage: horizontalFadeMask,
+              WebkitMaskImage: horizontalFadeMask,
+            }}
+          >
+            <img
+              src={heroImageSrc}
+              alt=""
+              onError={() => {
+                if (imageInLeftPanel) setCustomImgLoadError(true);
+              }}
+              referrerPolicy="no-referrer"
+              className="w-full h-full block select-none"
+              style={{
+                objectFit: useCustomFit,
+                objectPosition: imagePosition,
+              }}
+            />
+          </div>
+        </div>
+
+        <div
+          aria-hidden="true"
           className="pointer-events-none absolute inset-0"
           style={{
-            background: `radial-gradient(circle at 20% 20%, ${hexToRgba(palette.bright, 0.32)} 0%, transparent 55%)`,
+            background: stackedView
+              ? `linear-gradient(110deg, ${hexToRgba(palette.dark, 0.86)} 0%, ${hexToRgba(palette.mid, 0.56)} 50%, ${hexToRgba(palette.mid, 0.22)} 100%)`
+              : `linear-gradient(90deg, ${hexToRgba(palette.dark, 0.88)} 0%, ${hexToRgba(palette.dark, 0.68)} 24%, ${hexToRgba(palette.mid, 0.36)} 46%, ${hexToRgba(palette.mid, 0.12)} 68%, transparent 92%)`,
           }}
         />
 
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-y-0 right-0 overflow-hidden ${
-            stackedView ? 'w-full' : 'w-full sm:w-[76%] lg:w-[73%]'
-          }`}
-        >
-          <img
-            src={heroImageSrc}
-            alt=""
-            onError={() => {
-              if (imageInLeftPanel) setCustomImgLoadError(true);
-            }}
-            referrerPolicy="no-referrer"
-            className="w-full h-full block select-none"
-            style={{
-              objectFit: useCustomFit,
-              objectPosition: imagePosition,
-            }}
-          />
-
-          <div
-            className="absolute inset-0"
-            style={{
-              background: stackedView
-                ? `linear-gradient(110deg, ${palette.dark} 0%, ${hexToRgba(palette.dark, 0.9)} 38%, ${hexToRgba(palette.mid, 0.72)} 68%, ${hexToRgba(palette.mid, 0.45)} 100%)`
-                : `linear-gradient(90deg, ${palette.dark} 0%, ${hexToRgba(palette.dark, 0.96)} 18%, ${hexToRgba(palette.mid, 0.85)} 34%, ${hexToRgba(palette.mid, 0.44)} 52%, ${hexToRgba(palette.mid, 0.1)} 72%, transparent 90%)`,
-            }}
-          />
-
-          <div
-            className="absolute inset-0"
-            style={{
-              background: `linear-gradient(180deg, ${hexToRgba(palette.dark, 0.44)} 0%, transparent 22%, transparent 72%, ${hexToRgba(palette.dark, 0.76)} 100%)`,
-            }}
-          />
-        </div>
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `linear-gradient(180deg, ${hexToRgba(palette.dark, 0.36)} 0%, transparent 18%, transparent 74%, ${hexToRgba(palette.dark, 0.54)} 100%)`,
+          }}
+        />
       </>
     );
   };
 
-  const renderBottomWaveAccent = () => (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden leading-none"
-    >
-      <svg
-        viewBox="0 0 900 130"
-        preserveAspectRatio="none"
-        className="w-full h-[88px] sm:h-[104px] block"
-      >
-        <path
-          d="M0,40 C130,68 250,96 420,90 C570,85 720,62 900,88 L900,130 L0,130 Z"
-          fill="#7ee236"
-          fillOpacity="0.92"
-        />
-        <path
-          d="M0,62 C170,84 310,60 480,78 C640,95 770,118 900,104 L900,130 L0,130 Z"
-          fill={palette.waveMid}
-        />
-        <path
-          d="M0,78 C160,92 310,56 490,82 C650,105 785,122 900,126 L900,130 L0,130 Z"
-          fill={palette.waveDeep}
-        />
-      </svg>
+  const renderBottomWaveAccent = () => {
+    const tagline = (config.panelFooterText ?? 'Building a Smarter Education Future').trim();
 
-      <div className="absolute left-6 sm:left-10 bottom-3.5 sm:bottom-4 z-20">
-        <p className="text-[13px] sm:text-[15px] italic font-medium text-white/95 tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)]">
-          Building a Smarter Education Future
-        </p>
+    return (
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden leading-none"
+      >
         <svg
-          viewBox="0 0 210 8"
-          className="w-36 sm:w-44 h-1.5 mt-0.5 block"
-          fill="none"
-          aria-hidden="true"
+          viewBox="0 0 900 130"
+          preserveAspectRatio="none"
+          className="w-full h-[88px] sm:h-[104px] block"
         >
           <path
-            d="M2 6 C55 1.5, 130 1.5, 208 4.5"
-            stroke="#7ee236"
-            strokeWidth="2.5"
-            strokeLinecap="round"
+            d="M0,40 C130,68 250,96 420,90 C570,85 720,62 900,88 L900,130 L0,130 Z"
+            fill="#7ee236"
+            fillOpacity="0.92"
+          />
+          <path
+            d="M0,62 C170,84 310,60 480,78 C640,95 770,118 900,104 L900,130 L0,130 Z"
+            fill={palette.waveMid}
+          />
+          <path
+            d="M0,78 C160,92 310,56 490,82 C650,105 785,122 900,126 L900,130 L0,130 Z"
+            fill={palette.waveDeep}
           />
         </svg>
+
+        {tagline && (
+          <div className="absolute left-6 sm:left-10 bottom-3.5 sm:bottom-4 z-20 max-w-[85%]">
+            <p className="text-[13px] sm:text-[15px] italic font-medium text-white/95 tracking-wide drop-shadow-[0_1px_2px_rgba(0,0,0,0.28)] truncate">
+              {tagline}
+            </p>
+            <svg
+              viewBox="0 0 210 8"
+              className="w-36 sm:w-44 h-1.5 mt-0.5 block"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M2 6 C55 1.5, 130 1.5, 208 4.5"
+                stroke="#7ee236"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+              />
+            </svg>
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   const renderCurvedPanelDivider = () => {
     const gradId = 'login-curve-divider-fill';

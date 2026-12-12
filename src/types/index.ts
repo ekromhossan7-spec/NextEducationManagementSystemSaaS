@@ -1280,6 +1280,7 @@ export interface LoginPageConfig {
   rememberMeText: string;
   footerText: string;
   showFooter: boolean;
+  panelFooterText: string;
 
   // Colors
   colors: LoginPageColorSettings;

@@ -99,6 +99,7 @@ const DEFAULT_LOGIN_CONFIG = {
   footerText:
     'New organizations and user accounts are provisioned by your platform Super Admin or institution administrator.',
   showFooter: true,
+  panelFooterText: 'Building a Smarter Education Future',
   colors: {
     panelBgColor: '#003a8c',
     headingColor: '#ffffff',
@@ -375,6 +376,10 @@ async function sanitizeLoginConfigPayload(raw: unknown) {
     rememberMeText: sanitizeText(obj.rememberMeText, 120) || DEFAULT_LOGIN_CONFIG.rememberMeText,
     footerText: sanitizeText(obj.footerText, 400),
     showFooter: obj.showFooter !== false,
+    panelFooterText:
+      obj.panelFooterText !== undefined
+        ? sanitizeText(obj.panelFooterText, 160)
+        : DEFAULT_LOGIN_CONFIG.panelFooterText,
     colors,
   };
 }

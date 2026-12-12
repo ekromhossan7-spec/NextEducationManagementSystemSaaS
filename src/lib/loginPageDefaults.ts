@@ -135,6 +135,7 @@ export const DEFAULT_LOGIN_PAGE_CONFIG: LoginPageConfig = {
   footerText:
     'New organizations and user accounts are provisioned by your platform Super Admin or institution administrator.',
   showFooter: true,
+  panelFooterText: 'Building a Smarter Education Future',
 
   colors: {
     panelBgColor: '#003a8c',
@@ -227,6 +228,10 @@ export function mergeLoginPageConfig(raw?: Partial<LoginPageConfig> | null): Log
     rememberMeText: raw.rememberMeText ?? DEFAULT_LOGIN_PAGE_CONFIG.rememberMeText,
     footerText: raw.footerText ?? DEFAULT_LOGIN_PAGE_CONFIG.footerText,
     showFooter: raw.showFooter ?? DEFAULT_LOGIN_PAGE_CONFIG.showFooter,
+    panelFooterText:
+      raw.panelFooterText !== undefined
+        ? raw.panelFooterText
+        : DEFAULT_LOGIN_PAGE_CONFIG.panelFooterText,
     colors: {
       ...DEFAULT_LOGIN_PAGE_CONFIG.colors,
       ...(raw.colors || {}),
