@@ -536,3 +536,41 @@ export function sanitizeStudentRecordForRole<T extends Record<string, unknown>>(
 
   return clone as T;
 }
+
+export async function generateUniqueEmployeeCode(orgId: number, executor?: SqlExecutor): Promise<string> {
+  const rows = await queryAll<{ employee_code: string | null }>(
+    'SELECT employee_code FROM teacher_profiles WHERE organization_id = ?',
+    [orgId],
+    executor
+  );
+  const sspRows = await queryAll<{ employee_code: string | null }>(
+    'SELECT employee_code FROM staff_salary_profiles WHERE organization_id = ?',
+    [orgId],
+    executor
+  );
+  const used = new Set<string>();
+  for (const r of rows) {
+    if (r.employee_code) used.add(String(r.employee_code).trim());
+  }
+  for (const r of sspRows) {
+    if (r.employee_code) used.add(String(r.employee_code).trim());
+  }
+
+  let seq = 1;
+  for (const code of used) {
+    const match = code.match(/^(\d+)$/);
+    if (match) {
+      const num = Number(match[1]);
+      if (Number.isInteger(num) && num >= seq) {
+        seq = num + 1;
+      }
+    }
+  }
+
+  let candidate = String(seq);
+  while (used.has(candidate)) {
+    seq++;
+    candidate = String(seq);
+  }
+  return candidate;
+}

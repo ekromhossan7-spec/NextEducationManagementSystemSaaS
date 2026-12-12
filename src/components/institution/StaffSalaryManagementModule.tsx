@@ -78,6 +78,8 @@ interface MonthlySalaryRecord {
   staff_name: string;
   staff_email: string;
   staff_mobile?: string;
+  employee_code?: string;
+  department?: string;
   designation: string;
   joining_date: string;
   role: string;
@@ -281,6 +283,8 @@ export function StaffSalaryManagementModule({
   const [sheetRecords, setSheetRecords] = useState<MonthlySalaryRecord[]>([]);
   const [sheetDeductions, setSheetDeductions] = useState<SalaryDeduction[]>([]);
   const [selectedSheetMeta, setSelectedSheetMeta] = useState<SalarySheet | null>(null);
+  const [distributionSearch, setDistributionSearch] = useState('');
+  const [distributionDepartment, setDistributionDepartment] = useState('all');
   const [selectedRecordIds, setSelectedRecordIds] = useState<number[]>([]);
   const [paymentMethod, setPaymentMethod] = useState('cash');
 
@@ -1142,9 +1146,26 @@ export function StaffSalaryManagementModule({
     increments.length,
   ]);
 
+  const filteredSheetRecords = useMemo(() => {
+    return sheetRecords.filter((rec) => {
+      const q = distributionSearch.trim().toLowerCase();
+      const matchSearch =
+        !q ||
+        rec.staff_name.toLowerCase().includes(q) ||
+        (rec.employee_code && rec.employee_code.toLowerCase().includes(q)) ||
+        String(rec.staff_user_id).includes(q);
+
+      const matchDept =
+        distributionDepartment === 'all' ||
+        (rec.department && rec.department.toLowerCase() === distributionDepartment.toLowerCase());
+
+      return matchSearch && matchDept;
+    });
+  }, [sheetRecords, distributionSearch, distributionDepartment]);
+
   const unpaidRecordsInActiveSheet = useMemo(
-    () => sheetRecords.filter((r) => r.payment_status !== 'paid'),
-    [sheetRecords]
+    () => filteredSheetRecords.filter((r) => r.payment_status !== 'paid'),
+    [filteredSheetRecords]
   );
 
   return (
@@ -1519,10 +1540,43 @@ export function StaffSalaryManagementModule({
               </button>
             </div>
           ) : (
-            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center">
-              <p className="text-sm font-medium text-slate-900">Select a monthly salary sheet to view distribution</p>
+            <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto flex-1">
+                <input
+                  type="text"
+                  placeholder="Search by staff name or employee ID..."
+                  value={distributionSearch}
+                  onChange={(e) => setDistributionSearch(e.target.value)}
+                  className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 w-full sm:w-72"
+                />
+                <select
+                  value={distributionDepartment}
+                  onChange={(e) => setDistributionDepartment(e.target.value)}
+                  className="px-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-700"
+                >
+                  <option value="all">All Departments</option>
+                  {Array.from(new Set(sheetRecords.map((r) => r.department).filter(Boolean))).map((dept) => (
+                    <option key={dept} value={dept}>
+                      {dept}
+                    </option>
+                  ))}
+                </select>
+                {(distributionSearch || distributionDepartment !== 'all') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDistributionSearch('');
+                      setDistributionDepartment('all');
+                    }}
+                    className="text-xs text-blue-700 hover:underline cursor-pointer"
+                  >
+                    Clear Filters
+                  </button>
+                )}
+              </div>
             </div>
           )}
+
           {activeSheetId && selectedSheetMeta && (
             <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -1617,7 +1671,14 @@ export function StaffSalaryManagementModule({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {sheetRecords.map((rec, idx) => (
+                    {filteredSheetRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-8 text-center text-xs text-slate-500">
+                          No distribution records match the selected search or department filter.
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredSheetRecords.map((rec, idx) => (
                       <tr key={rec.id} className="hover:bg-slate-50/80">
                         <td className="px-3 py-2.5 text-center">
                           {rec.payment_status !== 'paid' && (
@@ -1639,7 +1700,9 @@ export function StaffSalaryManagementModule({
                         </td>
                         <td className="px-3 py-2.5">
                           <p className="font-medium text-slate-900">{rec.staff_name}</p>
-                          <p className="text-xs text-slate-500">{rec.designation}</p>
+                          <p className="text-xs text-slate-500">
+                            {rec.designation} {rec.employee_code ? `· ID: ${rec.employee_code}` : ''} {rec.department ? `· ${rec.department}` : ''}
+                          </p>
                         </td>
                         <td className="px-3 py-2.5 font-mono text-xs text-slate-600">{rec.joining_date}</td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums text-slate-700">
@@ -1686,7 +1749,8 @@ export function StaffSalaryManagementModule({
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>

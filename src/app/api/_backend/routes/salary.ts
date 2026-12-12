@@ -380,6 +380,8 @@ export function registerSalaryRoutes(app: Express): void {
         `SELECT
            msr.*,
            u.full_name as staff_name, COALESCE(u.email, '') as staff_email, u.mobile as staff_mobile,
+           COALESCE(NULLIF(ssp.employee_code, ''), NULLIF(tp.employee_code, ''), 'EMP-' || printf('%03d', u.id)) as employee_code,
+           COALESCE(NULLIF(ssp.department, ''), NULLIF(tp.department, ''), '') as department,
            COALESCE(r.name, NULLIF(u.persistent_role, ''), 'staff') as role,
            COALESCE(NULLIF(ssp.designation, ''), NULLIF(tp.designation, ''), COALESCE(r.display_name, 'Staff')) as designation,
            COALESCE(NULLIF(ssp.joining_date, ''), tp.hire_date, date(u.created_at)) as joining_date

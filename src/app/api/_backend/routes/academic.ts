@@ -21,6 +21,7 @@ import {
 import {
   checkOrgUserLimit,
   generateTemporaryPassword,
+  generateUniqueEmployeeCode,
   generateUniqueLoginUserId,
   generateUniqueStudentCode,
   generateUniqueStudentLoginUserId,
@@ -1639,15 +1640,10 @@ export function registerAcademicRoutes(app: Express): void {
   app.get('/api/org/staff/next-credentials', requireAuth, requireRole([...ORG_ADMIN_ROLES, 'academic_admin']), async (req: AuthRequest, res: Response) => {
     try {
       const orgId = req.user!.organizationId!;
-      const [loginUserId, countRow] = await Promise.all([
+      const [loginUserId, employeeCode] = await Promise.all([
         generateUniqueLoginUserId(orgId),
-        queryOne<{ cnt: number; max_id: number }>(
-          'SELECT COUNT(*) as cnt, COALESCE(MAX(id), 0) as max_id FROM teacher_profiles WHERE organization_id = ?',
-          [orgId]
-        ),
+        generateUniqueEmployeeCode(orgId),
       ]);
-      const seq = Number(countRow?.cnt ?? 0) + 1;
-      const employeeCode = `TCH-${String(seq).padStart(3, '0')}`;
       const temporaryPassword = generateTemporaryPassword(10);
       res.json({ loginUserId, temporaryPassword, employeeCode });
     } catch (err) {
@@ -2349,7 +2345,8 @@ export function registerAcademicRoutes(app: Express): void {
         let createdEmployeeCode = '';
 
         if (role === 'teacher') {
-          createdEmployeeCode = sanitizeText(req.body?.employeeCode, 40) || `TCH-${String(createdId).padStart(3, '0')}`;
+          createdEmployeeCode =
+            sanitizeText(req.body?.employeeCode, 40) || (await generateUniqueEmployeeCode(orgId, tx));
           await execSql(
             `INSERT INTO teacher_profiles (user_id, organization_id, employee_code, designation, department, qualification, mobile, address, hire_date)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -2376,7 +2373,7 @@ export function registerAcademicRoutes(app: Express): void {
           const staffEmpCode =
             createdEmployeeCode ||
             sanitizeText(req.body?.employeeCode, 40) ||
-            `EMP-${String(createdId).padStart(3, '0')}`;
+            (await generateUniqueEmployeeCode(orgId, tx));
           await execSql(
             `INSERT INTO staff_salary_profiles (
                organization_id, user_id, employee_code, designation, department, photo_url, joining_date, basic_salary, initial_salary, employment_status
