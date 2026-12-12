@@ -405,12 +405,31 @@ async function loadOrCreatePersistedCipherKey(): Promise<void> {
 }
 
 let initPromise: Promise<void> | null = null;
+let schemaInitialized = false;
 
 export async function initializeDatabase(): Promise<void> {
+  if (schemaInitialized) return;
+  if (isServerlessRuntimeEnv()) {
+    await runDatabaseInitialization();
+    schemaInitialized = true;
+    return;
+  }
   if (initPromise) return initPromise;
-  initPromise = (async () => {
-    await prefetchCloudflareSecrets();
-    getDb();
+  initPromise = runDatabaseInitialization().then(() => {
+    schemaInitialized = true;
+  });
+
+  try {
+    await initPromise;
+  } catch (err) {
+    initPromise = null;
+    throw err;
+  }
+}
+
+async function runDatabaseInitialization(): Promise<void> {
+  await prefetchCloudflareSecrets();
+  getDb();
     const remoteTurso = isRemoteTursoRuntime();
 
     await withTursoStartupRetry(() => db.execute('PRAGMA foreign_keys = ON'));
@@ -1780,14 +1799,6 @@ export async function initializeDatabase(): Promise<void> {
       "INSERT OR REPLACE INTO system_meta (key, value) VALUES ('schema_version', ?)",
       [SCHEMA_VERSION]
     );
-  })();
-
-  try {
-    await initPromise;
-  } catch (err) {
-    initPromise = null;
-    throw err;
-  }
 }
 
 async function seedReferenceData(): Promise<void> {

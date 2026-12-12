@@ -1,18 +1,30 @@
-import type { NextRequest, NextResponse } from 'next/server';
+import { NextResponse, type NextRequest } from 'next/server';
 import { initializeDatabase } from './db';
+import { isServerlessRuntimeEnv } from './env';
 import type { ApiRequest, ApiResponse, RouteNext } from './router';
 import { NextApiRouter } from './router';
 import { registerRoutes } from './routes';
 
 let dbInitPromise: Promise<void> | null = null;
+let dbInitialized = false;
 let routerInstance: NextApiRouter | null = null;
 
-export function ensureDatabaseInitialized(): Promise<void> {
+export async function ensureDatabaseInitialized(): Promise<void> {
+  if (dbInitialized) return;
+  if (isServerlessRuntimeEnv()) {
+    await initializeDatabase();
+    dbInitialized = true;
+    return;
+  }
   if (!dbInitPromise) {
-    dbInitPromise = initializeDatabase().catch((err) => {
-      dbInitPromise = null;
-      throw err;
-    });
+    dbInitPromise = initializeDatabase()
+      .then(() => {
+        dbInitialized = true;
+      })
+      .catch((err) => {
+        dbInitPromise = null;
+        throw err;
+      });
   }
   return dbInitPromise;
 }
@@ -62,8 +74,14 @@ export function createApiRouter(): NextApiRouter {
 }
 
 export async function dispatchApiRequest(req: NextRequest): Promise<NextResponse> {
-  if (!routerInstance) {
-    routerInstance = createApiRouter();
+  try {
+    if (!routerInstance) {
+      routerInstance = createApiRouter();
+    }
+    return await routerInstance.handle(req);
+  } catch (err) {
+    console.error('Fatal API dispatch error:', err);
+    const message = err instanceof Error && err.message ? err.message.slice(0, 200) : 'Internal server error.';
+    return NextResponse.json({ error: message }, { status: 500 });
   }
-  return routerInstance.handle(req);
 }

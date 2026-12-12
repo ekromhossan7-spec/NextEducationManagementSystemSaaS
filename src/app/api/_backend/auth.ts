@@ -84,8 +84,15 @@ export interface AuthRequest extends ApiRequest {
 export const SESSION_COOKIE_NAME = 'edumanage_session';
 
 // Server-side AES-256-GCM key derivation for payment gateway & student login credentials
-const runtimeFallbackKey = randomBytes(32);
+let runtimeFallbackKey: Uint8Array | null = null;
 let persistedFallbackSeed = '';
+
+function getRuntimeFallbackKey(): Uint8Array {
+  if (!runtimeFallbackKey) {
+    runtimeFallbackKey = randomBytes(32);
+  }
+  return runtimeFallbackKey;
+}
 
 export function setPersistedEncryptionSeed(seed: string): void {
   persistedFallbackSeed = seed.trim();
@@ -98,7 +105,7 @@ async function getEncryptionKey(): Promise<Uint8Array> {
     persistedFallbackSeed ||
     ''
   ).trim();
-  if (!seed) return runtimeFallbackKey;
+  if (!seed) return getRuntimeFallbackKey();
   return sha256Bytes(seed);
 }
 
